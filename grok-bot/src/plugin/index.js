@@ -318,13 +318,28 @@ function createService(storage, fetch, cache) {
     return list;
   }
 
+  /**
+   * Runs [use] on this sign-in's bot list, from the cache while it is fresh: listAgents can be MBs
+   * (MOB-18289). A cached list [use] refuses (an unknown or renamed bot) is fetched once more.
+   */
+  async function withBots(state, deadline, use, call) {
+    var cached = cachedBots(state);
+    if (cached && Date.now() - cached.listedAt < BOTS_TTL_MS) {
+      try {
+        return await use(cached.bots);
+      } catch (e) {
+        if (!(e instanceof PluginError && e.code === "INVALID_ARGS")) throw e;
+      }
+    }
+    return use(await bots(call || await box(state, deadline), state));
+  }
+
   async function tail(call, botId) {
     var data = await call("getAgentTranscriptTail", { id: botId, limit: 60 });
     return Array.isArray(data && data.entries) ? data.entries : [];
   }
 
-  async function selectedBot(call, state) {
-    var all = await bots(call, state);
+  function selectedBot(all, state) {
     var bot = all.find(function (b) { return b.id === state.botId; });
     if (!bot) throw new PluginError("INVALID_ARGS", "The selected Grok Bot is unavailable. Choose a bot in plugin settings.");
     return bot;
@@ -342,12 +357,11 @@ function createService(storage, fetch, cache) {
    * chat_id is a bot id from agent/chats, a nickname or a bot name: exact id, then exact nickname,
    * then exact name, then a unique partial nickname or name. With none, the bot chosen in settings.
    */
-  async function targetBot(call, state, chatId) {
+  function targetBot(all, state, chatId) {
     if (chatId !== undefined && chatId !== null && typeof chatId !== "string")
       throw new PluginError("INVALID_ARGS", "Name a Grok Bot.");
     var query = (chatId || "").trim().toLowerCase();
-    if (!query) return selectedBot(call, state);
-    var all = await bots(call, state);
+    if (!query) return selectedBot(all, state);
     var byId = all.find(function (b) { return b.id === chatId.trim(); });
     if (byId) return byId;
     function matching(name) {
@@ -505,25 +519,28 @@ function createService(storage, fetch, cache) {
         return traceSignIn(message);
       case "listBots": {
         var current = required();
-        return settings(current, await bots(await box(current, deadline), current));
+        if (message.fresh) return settings(current, await bots(await box(current, deadline), current));
+        return withBots(current, deadline, function (all) { return settings(current, all); });
       }
       case "selectBot": {
         var s = required();
-        var all = await bots(await box(s, deadline), s);
-        var chosen = all.find(function (b) { return b.id === message.id; });
-        if (!chosen)
-          throw new PluginError("INVALID_ARGS", "That bot is no longer available. Refresh the list and choose a bot.");
-        s.botId = chosen.id;
-        s.botName = chosen.name;
-        save(s);
-        return settings(s, all);
+        return withBots(s, deadline, function (all) {
+          var chosen = all.find(function (b) { return b.id === message.id; });
+          if (!chosen)
+            throw new PluginError("INVALID_ARGS", "That bot is no longer available. Refresh the list and choose a bot.");
+          s.botId = chosen.id;
+          s.botName = chosen.name;
+          save(s);
+          return settings(s, all);
+        });
       }
       case "saveNickname": {
         var n = required();
-        var listed = await bots(await box(n, deadline), n);
-        setNickname(n, listed, message.id, message.nickname);
-        save(n);
-        return settings(n, listed);
+        return withBots(n, deadline, function (listed) {
+          setNickname(n, listed, message.id, message.nickname);
+          save(n);
+          return settings(n, listed);
+        });
       }
       case "disconnect":
         storage.removeItem(KEY);
@@ -544,16 +561,24 @@ function createService(storage, fetch, cache) {
     if (typeof message !== "string" || !message.trim() || message.length > MAX_MESSAGE)
       throw new PluginError("INVALID_ARGS", "Provide a message between 1 and 16,000 characters.");
     var state = required();
-    var call = await box(state, deadline);
-    var boxed = Date.now();
     var chatId = args.chat_id;
     if (chatId !== undefined && chatId !== null && typeof chatId !== "string")
       throw new PluginError("INVALID_ARGS", "Name a Grok Bot.");
     // Without this, "tell the work bot to …" went to the default bot with the whole sentence.
     var named = !(typeof chatId === "string" && chatId.trim()) && parseTellBot(message);
     if (named) { message = named.prompt; chatId = named.name; }
-    var bot = await targetBot(call, state, chatId);
-    var timing = "EnsureSandBox " + (boxed - started) + " ms, bot list " + (Date.now() - boxed) + " ms, " + (deadline - Date.now()) + " ms left";
+    // The send goes through Cursor's API, so the default bot needs no box: EnsureSandBox alone can
+    // outlast the host's 20s limit while the box wakes (MOB-18002, MOB-18787). Only a named bot is looked up.
+    var unavailable = "The selected Grok Bot is unavailable. Choose a bot in plugin settings.";
+    var query = typeof chatId === "string" ? chatId.trim() : "";
+    var bot;
+    if (query && query !== state.botId) bot = await withBots(state, deadline, function (all) { return targetBot(all, state, chatId); });
+    else if (state.botId) {
+      var listed = (cachedBots(state) || { bots: [] }).bots.find(function (b) { return b.id === state.botId; });
+      bot = { id: state.botId, name: (listed && listed.name) || state.botName || "Grok Bot", saved: true };
+    }
+    else throw new PluginError("INVALID_ARGS", unavailable);
+    var timing = (bot.saved ? "default bot, no lookup" : "bot lookup " + (Date.now() - started) + " ms") + ", " + (deadline - Date.now()) + " ms left";
     if (deadline - Date.now() < SEND_MIN_LEFT_MS) {
       console.error("Grok Bot send: not sent, too slow: " + timing);
       throw new PluginError("PLUGIN_UNAVAILABLE", "Grok Bot is responding slowly, so the message was not sent. Try again shortly.");
@@ -569,16 +594,24 @@ function createService(storage, fetch, cache) {
         isFork: false, sessionId: "", source: 2 /* GrokBotClientSurface.MOBILE */, initiator: 1 /* USER */,
       }, deadline);
     } catch (e) {
-      // A refusal is safe to report as not sent; anything else may have landed.
-      if (e instanceof PluginError && e.status && e.status < 500) throw e;
+      // A refusal is safe to report as not sent; anything else may have landed. A refusal may mean
+      // the bot is gone, so the next send relists; a network error or 5xx keeps the list.
+      if (e instanceof PluginError && e.status && e.status < 500) {
+        clearBots();
+        // A bot Cursor no longer knows was deleted.
+        if (e.status === 404) throw new PluginError("INVALID_ARGS", bot.saved ? unavailable : bot.name + " is unavailable. Choose a bot in plugin settings.");
+        throw e;
+      }
       var uncertain = new PluginError("PLUGIN_UNAVAILABLE", "Grok Bot delivery is uncertain. Check Grok Bot before sending again.");
       uncertain.unreachable = !(e instanceof PluginError);
       uncertain.cause = e;
       throw uncertain;
     }
     console.log("Grok Bot send: answered after " + (Date.now() - started) + " ms" + (sent && sent.refusal ? ", refused" : ""));
-    if (sent && sent.refusal)
+    if (sent && sent.refusal) {
+      clearBots();
       throw new PluginError("PLUGIN_UNAVAILABLE", bot.name + " did not accept the message, so it was not sent.");
+    }
     return {
       text: "Message sent to " + bot.name + ". Read Grok Bot's replies later for its answer.",
       semanticResult: JSON.stringify({ type: "MESSAGE_SENT", recipientName: bot.name, text: message + " ⌚", contactId: bot.id }),
@@ -589,9 +622,23 @@ function createService(storage, fetch, cache) {
     var deadline = Date.now() + READ_BUDGET_MS;
     var limit = Math.max(1, Math.min(20, Math.trunc(Number(args && args.limit)) || 3));
     var state = required();
+    var chatId = args && args.chat_id;
+    if (chatId !== undefined && chatId !== null && typeof chatId !== "string")
+      throw new PluginError("INVALID_ARGS", "Name a Grok Bot.");
     var call = await box(state, deadline);
-    var bot = await targetBot(call, state, args && args.chat_id);
-    var replies = (await tail(call, bot.id)).map(replyText).filter(Boolean).slice(-limit);
+    var bot = await withBots(state, deadline, function (all) { return targetBot(all, state, chatId); }, call);
+    var entries;
+    try {
+      entries = await tail(call, bot.id);
+    } catch (e) {
+      // A bot deleted since the list was cached; drop the list so the next request relists.
+      if (e instanceof PluginError && e.status === 404) {
+        clearBots();
+        throw new PluginError("INVALID_ARGS", bot.name + " is unavailable. Choose a bot in plugin settings.");
+      }
+      throw e;
+    }
+    var replies = entries.map(replyText).filter(Boolean).slice(-limit);
     return { text: replies.length ? bot.name + ": " + replies.join("\n\n") : bot.name + " has no replies yet." };
   }
 

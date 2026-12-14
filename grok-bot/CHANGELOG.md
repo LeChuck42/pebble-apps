@@ -1,3 +1,8 @@
+## 0.4.4
+
+- Hold to speak to the default bot could still fail with "responding slowly" or "plugin did not respond" when the Grok Bot computer was slow to wake (MOB-18002, MOB-18787): before every send the plugin asked Cursor where the computer is and downloaded the whole bot list, and on a cold computer that alone could use up the app's 20 second limit. Sends to the default bot now go straight to Cursor, which is all a send needs. Sends to a named bot look it up in the saved list first.
+- Grok Bot used a lot of mobile data (MOB-18289): every send, read and settings change downloaded the whole bot list from the Grok Bot computer again, which can be a few MB each time. They now reuse a list under 5 minutes old, and fetch it again when a bot isn't in it. "Reload bots" in settings always fetches it. A refused send clears the saved list.
+
 ## 0.4.3
 
 - Hold to speak could drop the message with "Grok Bot is responding slowly" when the Grok Bot computer was asleep (MOB-18002). Waking it takes about 10 seconds, and the plugin gave up on its own just before sending. It now allows for that wake-up and sends, leaving the send itself about 6 seconds of the app's 20 second limit.

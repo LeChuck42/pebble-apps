@@ -116,7 +116,7 @@ test("refuses to send when the box lookup used up the time budget", async () => 
     // Sign-in is quick; the send's box lookup then takes 15s of the 19s budget.
     const slow = fakeGrokBot({ onEnsure: () => (lookups++ > 0 ? (skew += 15000) : 0) });
     const service = await connected(slow);
-    const err = await service.action({ action: "send_to_agent", args: { message: "x" } }).catch((e) => e);
+    const err = await service.action({ action: "send_to_agent", args: { message: "x", chat_id: "Ada" } }).catch((e) => e);
     assert.match(safeError(err).message, /not sent/);
     assert.ok(!slow.calls.some((c) => c.url.endsWith("/SendGrokBotUserMessage")));
   } finally {
@@ -132,11 +132,43 @@ test("sends after a cold box lookup that takes 10.5s (MOB-18002)", async () => {
     let lookups = 0;
     const cold = fakeGrokBot({ onEnsure: () => (lookups++ > 0 ? (skew += 10500) : 0) });
     const service = await connected(cold);
-    const sent = await service.action({ action: "send_to_agent", args: { message: "x" } });
+    const sent = await service.action({ action: "send_to_agent", args: { message: "x", chat_id: "Ada" } });
     assert.match(sent.text, /^Message sent to Ada/);
   } finally {
     Date.now = realNow;
   }
+});
+
+test("sends to the default bot without waiting for the box (MOB-18787)", async () => {
+  const realNow = Date.now;
+  let skew = 0;
+  Date.now = () => realNow() + skew;
+  try {
+    let lookups = 0;
+    // A box lookup after sign-in takes 25s, past the host's 20s limit.
+    const asleep = fakeGrokBot({ onEnsure: () => (lookups++ > 0 ? (skew += 25000) : 0) });
+    const service = await connected(asleep);
+    const sent = await service.action({ action: "send_to_agent", args: { message: "x" } });
+    assert.match(sent.text, /^Message sent to Ada/);
+    assert.equal(lookups, 1);
+    assert.equal(asleep.calls.find((c) => c.url.endsWith("/SendGrokBotUserMessage")).body.agentId, "a1");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("a default bot that is missing or gone is refused as unavailable", async () => {
+  const storage = memoryStorage();
+  const gone = fakeGrokBot({ fail: (m) => m === "sendPrompt", failStatus: 404 });
+  await createService(storage, gone.fetch).config({ type: "connect", accessToken: "cursor-token" });
+  const service = createService(storage, gone.fetch);
+  const err = await service.action({ action: "send_to_agent", args: { message: "x" } }).catch((e) => e);
+  assert.match(safeError(err).message, /selected Grok Bot is unavailable/);
+  storage.setItem("grokbot.connection.v1", JSON.stringify({ ...JSON.parse(storage.getItem("grokbot.connection.v1")), botId: null }));
+  const sends = gone.calls.filter((c) => c.url.endsWith("/SendGrokBotUserMessage")).length;
+  const none = await service.action({ action: "send_to_agent", args: { message: "x" } }).catch((e) => e);
+  assert.match(safeError(none).message, /selected Grok Bot is unavailable/);
+  assert.equal(gone.calls.filter((c) => c.url.endsWith("/SendGrokBotUserMessage")).length, sends);
 });
 
 test("rejects a box URL outside cursorvm.com", async () => {
@@ -641,4 +673,50 @@ test('the spoken-name fallback keeps the nickname/name collision check; "new" an
   await assert.rejects(service.action({ action: "send_to_agent", args: { message: "tell the team bot to go", chat_id: 5 } }), /Name a Grok Bot/);
   const r = await service.action({ action: "send_to_agent", args: { message: "tell the new bot to go" } });
   assert.equal(JSON.parse(r.semanticResult).text, "tell the new bot to go ⌚");
+});
+
+test("sends, reads and settings reuse a fresh bot list instead of relisting (MOB-18289)", async () => {
+  const { storage, cache, grok } = await connectedWithCache();
+  const service = createService(storage, grok.fetch, cache);
+  const lists = () => grok.calls.filter((c) => c.url.endsWith("/api/listAgents")).length;
+  const before = lists();
+  await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  await service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "Team" } });
+  await service.action({ action: "read_grok_bot", args: {} });
+  await service.config({ type: "listBots" });
+  await service.config({ type: "selectBot", id: "g1" });
+  await service.config({ type: "saveNickname", id: "a1", nickname: "work" });
+  assert.equal(lists(), before);
+
+  // An unknown bot, "Reload bots" and a stale list each fetch it again.
+  await service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "nobody" } }).catch(() => {});
+  assert.equal(lists(), before + 1);
+  await service.config({ type: "listBots", fresh: true });
+  assert.equal(lists(), before + 2);
+  // The default bot never needs the list (MOB-18787); a named bot on a stale list does.
+  await later(6 * MINUTE, () => service.action({ action: "send_to_agent", args: { message: "hi" } }));
+  assert.equal(lists(), before + 2);
+  await later(6 * MINUTE, () => service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "Team" } }));
+  assert.equal(lists(), before + 3);
+});
+
+test("a refused send drops the cached bot list", async () => {
+  const storage = memoryStorage(), cache = memoryStorage();
+  const grok = fakeGrokBot({ rejected: true });
+  await createService(storage, grok.fetch, cache).config({ type: "connect", accessToken: "cursor-token" });
+  await createService(storage, grok.fetch, cache).action({ action: "send_to_agent", args: { message: "x" } }).catch(() => {});
+  assert.equal(cache.getItem("grokbot.bots.v1"), null);
+});
+
+test("a network error or 5xx on send keeps the cached bot list; a 404 on a named bot is unavailable", async () => {
+  const storage = memoryStorage(), cache = memoryStorage();
+  const down = fakeGrokBot({ fail: (m) => m === "sendPrompt", failStatus: 503 });
+  await createService(storage, down.fetch, cache).config({ type: "connect", accessToken: "cursor-token" });
+  await createService(storage, down.fetch, cache).action({ action: "send_to_agent", args: { message: "x" } }).catch(() => {});
+  assert.notEqual(cache.getItem("grokbot.bots.v1"), null);
+  const gone = fakeGrokBot({ fail: (m) => m === "sendPrompt", failStatus: 404 });
+  const err = await createService(storage, gone.fetch, cache).action({ action: "send_to_agent", args: { message: "x", chat_id: "Team" } }).catch((e) => e);
+  assert.equal(err.code, "INVALID_ARGS");
+  assert.match(err.message, /unavailable/);
+  assert.equal(cache.getItem("grokbot.bots.v1"), null);
 });

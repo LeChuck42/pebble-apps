@@ -117,9 +117,9 @@ document.addEventListener('click', function (event) {
           render();
         }
       }
-      async function load() {
+      async function load(fresh) {
         say("Loading bots…");
-        render(await send({ type: "listBots" }));
+        render(await send({ type: "listBots", fresh: fresh === true }));
         say("");
       }
       // The settings page isn't a secure context, so crypto.subtle and crypto.randomUUID are missing.
@@ -232,7 +232,7 @@ document.addEventListener('click', function (event) {
           say("Saved.");
         });
       $("nickBots").onchange = () => render();
-      $("refresh").onclick = () => run(load);
+      $("refresh").onclick = () => run(() => load(true));
       $("saveNickname").onclick = () =>
         run(async () => {
           const name = $("nickname").value.trim();

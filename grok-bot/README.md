@@ -15,7 +15,9 @@ An Index agent destination (see `agent` in CoreApp's `plugins.md`).
 - `agent/chats`: one instance per bot or group; `instanceId` is its id, `name` its nickname when
   set, else its name. A bot list under 5 minutes old (kept in `localStorage`, apart from
   credentials, per sign-in) is served without the network; otherwise the read relists, falling
-  back to the old list if that fails. Disconnecting or signing in again clears it.
+  back to the old list if that fails. Disconnecting or signing in again clears it. Sends, reads and
+  settings use the same list while it is fresh and relist only when a bot isn't in it; "Reload
+  bots" always relists. A refused send clears it.
 - `agent/configured`: true once signed in and a default bot is chosen; `name` is that bot's
   nickname or name.
 
@@ -49,7 +51,8 @@ This uses no desktop app and no bridge. It is the same private API the Grok Bot 
      can't make it either.
    - Grok Bot accounts are Cursor accounts. The token lasts about 60 days and cannot be
      refreshed, so when it expires the user signs in again.
-2. Each action calls `POST api2.cursor.sh/aiserver.v1.GrokBotService/EnsureSandBox` with that
+2. Each action calls `POST api2.cursor.sh/aiserver.v1.GrokBotService/EnsureSandBox`, except a send to
+   the default bot, which needs no box (a sleeping box can take over 20s to answer, MOB-18787), with that
    token and the Grok Bot desktop app's client headers (`x-cursor-client-version` 1.0.1, its user
    agent, the selected team). Cursor answers 401 to the old 0.20.0 version (MOB-17023). The reply gives the user's box (`https://…cursorvm.com`), a gateway token and
    either a network token (sent as `x-anyrun-network-token`) or a port token (sent as
