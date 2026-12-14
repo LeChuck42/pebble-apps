@@ -69,6 +69,9 @@ export interface DeviceState {
   thermostatMode: string | null;
   setpointC: number | null;
   setpointF: number | null;
+  // Heat·Cool keeps a range instead: heat below low, cool above high.
+  setpointLowC: number | null;
+  setpointHighC: number | null;
   ambientC: number | null;
   temperatureUnit: string | null;
 }
@@ -175,6 +178,8 @@ export function parseGetTraits(json: unknown): DeviceState[] {
       thermostatMode: null,
       setpointC: null,
       setpointF: null,
+      setpointLowC: null,
+      setpointHighC: null,
       ambientC: null,
       temperatureUnit: null,
     };
@@ -208,6 +213,8 @@ export function parseGetTraits(json: unknown): DeviceState[] {
             s.thermostatMode = strAt(fields.get('mode') ?? null, 2);
             s.setpointC = numAt(fields.get('thermostatTemperatureSetpointC') ?? null, 1);
             s.setpointF = numAt(fields.get('thermostatTemperatureSetpointF') ?? null, 1);
+            s.setpointLowC = numAt(fields.get('thermostatTemperatureSetpointLowC') ?? null, 1);
+            s.setpointHighC = numAt(fields.get('thermostatTemperatureSetpointHighC') ?? null, 1);
             s.ambientC = numAt(fields.get('ambientAirTemperatureC') ?? null, 1);
             // temperatureUnit lives in the trait's params block (index 2), one array deeper.
             s.temperatureUnit = strAt(
@@ -309,18 +316,28 @@ export function buildLockWithPin(
   ]);
 }
 
-/** Thermostat: field `thermostatTemperatureSetpoint` in the device DISPLAY unit, `mode` sent alongside. */
+/**
+ * Thermostat: field `thermostatTemperatureSetpoint` (or the Heat·Cool range `…Low` / `…High`) in the
+ * device DISPLAY unit, `mode` sent alongside. ponytail: the range field names follow the smart-home
+ * TemperatureSetting trait and the `…C` read fields; not captured from the Google Home app yet. If
+ * Google refuses them the watch shows the error; capture a range change and fix here.
+ */
 export function buildThermostatSetpoint(
   deviceId: string,
   agentId: string,
   partnerDeviceId: string,
   setpointDisplayUnit: number | null,
   mode: string | null,
+  range: { low: number; high: number } | null = null,
 ): JsonArr {
   const fields: [string, JsonArr][] = [];
   if (mode != null) fields.push(['mode', stringWrapper(mode)]);
   if (setpointDisplayUnit != null) {
     fields.push(['thermostatTemperatureSetpoint', numberWrapper(setpointDisplayUnit)]);
+  }
+  if (range != null) {
+    fields.push(['thermostatTemperatureSetpointLow', numberWrapper(range.low)]);
+    fields.push(['thermostatTemperatureSetpointHigh', numberWrapper(range.high)]);
   }
   return buildUpdateFields(deviceId, agentId, partnerDeviceId, 'temperatureSetting', fields);
 }

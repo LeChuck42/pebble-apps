@@ -15,7 +15,7 @@ var PLUGIN_UUID = 'd93ea4f2-6bb2-4f51-a766-29dbe481c170';
 var MAX_DEVICES = 48;
 
 var CMD = { HELLO: 1, DEVICE: 2, ACT: 3, TOAST: 4 };
-var OP = { POWER: 1, BRIGHT: 2, CTEMP: 3, VOLUME: 4, SETPT: 5, MODE: 6, LOCK: 7, FAV: 8, SCENE: 9 };
+var OP = { POWER: 1, BRIGHT: 2, CTEMP: 3, VOLUME: 4, SETPT: 5, MODE: 6, LOCK: 7, FAV: 8, SCENE: 9, SETLO: 10, SETHI: 11 };
 var KIND = { GENERIC: 0, LIGHT: 1, OUTLET: 2, SWITCH: 3, THERMOSTAT: 4, LOCK: 5, SPEAKER: 6, TV: 7, FAN: 8 };
 var FLAG = {
   ON: 1, ONLINE: 2, FAV: 4, CAN_POWER: 8, CAN_BRIGHT: 16, CAN_CTEMP: 32, CAN_VOLUME: 64,
@@ -181,7 +181,7 @@ function deviceFrom(instance) {
     kind: kindOf(text(p.type), caps),
     caps: caps,
     favorite: mock ? favorites().indexOf(instance.instanceId) >= 0 : bool(p.favorite),
-    hasState: p.online != null || p.on != null || p.locked != null || p.setpoint != null,
+    hasState: p.online != null || p.on != null || p.locked != null || p.setpoint != null || p.setpoint_low != null,
     online: caps.scene || bool(p.online) !== false,
     on: bool(p.on),
     brightness: num(p.brightness),
@@ -190,6 +190,8 @@ function deviceFrom(instance) {
     locked: bool(p.locked),
     mode: modeCode(text(p.thermostat_mode)),
     setpoint: num(p.setpoint),
+    setLow: num(p.setpoint_low),
+    setHigh: num(p.setpoint_high),
     ambient: num(p.ambient_temperature)
   };
 }
@@ -200,8 +202,10 @@ function statusOf(d) {
   if (d.caps.thermostat) {
     var parts = [];
     if (d.ambient != null) parts.push(degrees(d.ambient));
-    if (d.mode !== 1 && d.setpoint != null) parts.push('→ ' + degrees(d.setpoint));
-    if (d.mode) parts.push(MODE_LABEL[d.mode]);
+    var range = d.mode === 5 && d.setLow != null && d.setHigh != null;
+    if (range) parts.push(degrees(d.setLow).slice(0, -1) + '–' + degrees(d.setHigh));  // the range says Heat·Cool
+    else if (d.mode !== 1 && d.setpoint != null) parts.push('→ ' + degrees(d.setpoint));
+    if (d.mode && !range) parts.push(MODE_LABEL[d.mode]);
     return parts.join(' ') || 'Thermostat';
   }
   if (d.caps.lock && d.locked != null) return d.locked ? 'Locked' : 'Unlocked';
@@ -225,7 +229,7 @@ function rowFor(d, index, total) {
   if (d.caps.scene) flags |= FLAG.CAN_SCENE;
   if (d.locked) flags |= FLAG.LOCKED;
   if (fahrenheit) flags |= FLAG.FAHRENHEIT;
-  var setpoint = toUnit(d.setpoint);
+  function tenths(c) { var v = toUnit(c); return v == null ? 0 : Math.round(v * 10); }
   return {
     CMD: CMD.DEVICE,
     INDEX: index,
@@ -239,7 +243,9 @@ function rowFor(d, index, total) {
     BRIGHT: Math.round(d.brightness || 0),
     CTEMP: Math.round(d.ctemp || 0),
     VOLUME: Math.round(d.volume || 0),
-    SETPT: setpoint == null ? 0 : Math.round(setpoint * 10),
+    SETPT: tenths(d.setpoint),
+    SETLO: tenths(d.setLow),
+    SETHI: tenths(d.setHigh),
     MODE: d.mode
   };
 }
@@ -261,7 +267,7 @@ function sendRows(force) {
   });
 }
 
-var STATE_FIELDS = ['online', 'on', 'brightness', 'ctemp', 'volume', 'locked', 'mode', 'setpoint', 'ambient'];
+var STATE_FIELDS = ['online', 'on', 'brightness', 'ctemp', 'volume', 'locked', 'mode', 'setpoint', 'setLow', 'setHigh', 'ambient'];
 
 function onDevices(instances) {
   var previous = {};
@@ -310,6 +316,15 @@ function actionFor(d, op, value) {
     case OP.VOLUME: return { action: 'set_volume', args: { volume_pct: value } };
     case OP.SETPT:
       return { action: 'set_thermostat', args: fahrenheit ? { temperature_f: value / 10 } : { temperature_c: value / 10 } };
+    case OP.SETLO:
+    case OP.SETHI:
+      // Both sides, so a range the thermostat hasn't reported yet is set as the watch shows it
+      // (its defaults are 20° and 24° C, 68° and 76° F).
+      var u = fahrenheit ? '_f' : '_c';
+      var args = {};
+      args['heat' + u] = op === OP.SETLO ? value / 10 : d.setLow != null ? Math.round(toUnit(d.setLow) * 10) / 10 : fahrenheit ? 68 : 20;
+      args['cool' + u] = op === OP.SETHI ? value / 10 : d.setHigh != null ? Math.round(toUnit(d.setHigh) * 10) / 10 : fahrenheit ? 76 : 24;
+      return { action: 'set_thermostat', args: args };
     case OP.MODE: return { action: 'set_thermostat', args: { mode: MODES[value] } };
     case OP.LOCK: return { action: value ? 'lock' : 'unlock', args: {} };
     case OP.SCENE: return { action: 'activate_scene', args: {} };
@@ -322,7 +337,12 @@ function applyLocally(d, op, value) {
   else if (op === OP.BRIGHT) { d.brightness = value; d.on = value > 0; }
   else if (op === OP.CTEMP) d.ctemp = value;
   else if (op === OP.VOLUME) d.volume = value;
-  else if (op === OP.SETPT) d.setpoint = fahrenheit ? (value / 10 - 32) * 5 / 9 : value / 10;
+  else if (op === OP.SETPT || op === OP.SETLO || op === OP.SETHI) {
+    var c = fahrenheit ? (value / 10 - 32) * 5 / 9 : value / 10;
+    if (op === OP.SETPT) d.setpoint = c;
+    else if (op === OP.SETLO) d.setLow = c;
+    else d.setHigh = c;
+  }
   else if (op === OP.MODE) d.mode = value;
   else if (op === OP.LOCK) d.locked = !!value;
 }
@@ -378,6 +398,7 @@ var MOCK = [
   ['2', 'Floor Lamp', 'Living Room', 'action.devices.types.LIGHT', 'on_off, brightness', { on: false, brightness: 40 }],
   ['3', 'Nest Hub', 'Living Room', 'action.devices.types.SPEAKER', 'on_off, volume, media_transport', { on: true, volume: 35 }],
   ['4', 'Hallway', 'Hallway', 'action.devices.types.THERMOSTAT', 'thermostat', { thermostat_mode: 'heat', setpoint: 21, ambient_temperature: 19.5 }],
+  ['4b', 'Upstairs', 'Hallway', 'action.devices.types.THERMOSTAT', 'thermostat', { thermostat_mode: 'heatcool', setpoint_low: 19, setpoint_high: 24, ambient_temperature: 21 }],
   ['5', 'Front Door', 'Hallway', 'action.devices.types.LOCK', 'lock', { locked: true }],
   ['6', 'Coffee Maker', 'Kitchen', 'action.devices.types.OUTLET', 'on_off', { on: false }],
   ['7', 'Pendant Lights', 'Kitchen', 'action.devices.types.LIGHT', 'on_off, brightness', { on: true, brightness: 100 }],
@@ -391,7 +412,7 @@ function mockInstances() {
     var s = m[5];
     p.online = { boolean: { value: s.online !== false } };
     ['on', 'locked'].forEach(function (k) { if (k in s) p[k] = { boolean: { value: s[k] } }; });
-    ['brightness', 'color_temperature', 'volume', 'setpoint', 'ambient_temperature'].forEach(function (k) {
+    ['brightness', 'color_temperature', 'volume', 'setpoint', 'setpoint_low', 'setpoint_high', 'ambient_temperature'].forEach(function (k) {
       if (k in s) p[k] = { numericValue: { value: s[k] } };
     });
     if (s.thermostat_mode) p.thermostat_mode = { shortText: { text: s.thermostat_mode } };

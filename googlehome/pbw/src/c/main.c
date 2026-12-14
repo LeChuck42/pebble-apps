@@ -74,6 +74,8 @@ static void inbox_received(DictionaryIterator *iter, void *context) {
   d->ctemp = int_of(iter, MESSAGE_KEY_CTEMP, 0);
   d->volume = int_of(iter, MESSAGE_KEY_VOLUME, 0);
   d->setpt = int_of(iter, MESSAGE_KEY_SETPT, 0);
+  d->setlo = int_of(iter, MESSAGE_KEY_SETLO, 0);
+  d->sethi = int_of(iter, MESSAGE_KEY_SETHI, 0);
   d->mode = int_of(iter, MESSAGE_KEY_MODE, MODE_UNKNOWN);
 
   // The phone resends every row, in order, whenever the total changes; until then only the rows

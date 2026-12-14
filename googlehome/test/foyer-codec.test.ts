@@ -54,6 +54,18 @@ describe('UpdateTraits builders (value at type-specific wrapper index)', () => {
     expect(s(codec.buildThermostatSetpoint(OUTSIDE, AGENT, PARTNER, 19.5, 'eco'))).toBe(
       `${P}[["temperatureSetting",[["mode",[null,null,"eco"]],["thermostatTemperatureSetpoint",[null,19.5]]]]]]]]`,
     );
+    expect(s(codec.buildThermostatSetpoint(OUTSIDE, AGENT, PARTNER, null, 'heatcool', { low: 60, high: 76 }))).toBe(
+      `${P}[["temperatureSetting",[["mode",[null,null,"heatcool"]],` +
+        `["thermostatTemperatureSetpointLow",[null,60]],["thermostatTemperatureSetpointHigh",[null,76]]]]]]]]`,
+    );
+  });
+
+  it('parseGetTraits reads the Heat·Cool range', () => {
+    const payload =
+      `[[[["dev"],[["temperatureSetting",[["mode",[null,null,"heatcool"]],` +
+      `["thermostatTemperatureSetpointLowC",[null,15.5]],["thermostatTemperatureSetpointHighC",[null,24.5]]]]]]]]`;
+    const st = codec.parseGetTraits(JSON.parse(payload))[0];
+    expect([st.thermostatMode, st.setpointC, st.setpointLowC, st.setpointHighC]).toEqual(['heatcool', null, 15.5, 24.5]);
   });
 
   it('buildMediaCommand — playbackState string@2; next rejected', () => {

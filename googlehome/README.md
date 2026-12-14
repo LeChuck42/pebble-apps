@@ -12,7 +12,7 @@ The same pbw is a watchapp for emery, flint and gabbro. It lists every device: *
 one section per room, each row with an icon, name and state (on/off and brightness, lock state,
 thermostat temperature and mode, Offline).
 
-- **SELECT** opens a device: Power, Brightness, Warmth, Volume, Target temperature and Mode, Lock, and
+- **SELECT** opens a device: Power, Brightness, Warmth, Volume, Target temperature (Heat to and Cool to in Heat·Cool) and Mode, Lock, and
   Favorite, as its capabilities allow. Level rows open a full-screen dial: UP/DOWN change it, and it's sent
   700 ms after the last press, or on SELECT/BACK.
 - **Long SELECT** on a row switches it on or off (or locks it) without opening it.
@@ -109,7 +109,7 @@ PIN-gated unlock for matching smart locks after an explicit user request. Uses a
 - `type` (string, optional): Device type suffix, normally lock.
 - `pin` (string, optional): lock PIN; settings can save it instead.
 
-### `set_thermostat(name?, room?, type?, temperature_c?, temperature_f?, mode?)`
+### `set_thermostat(name?, room?, type?, temperature_c?, temperature_f?, heat_c?, heat_f?, cool_c?, cool_f?, mode?)`
 
 Set target temperature and/or mode on every matching thermostat. Supply Celsius or Fahrenheit and/or a mode.
 
@@ -119,7 +119,9 @@ Set target temperature and/or mode on every matching thermostat. Supply Celsius 
 - `type` (string, optional): Device type suffix, normally thermostat.
 - `temperature_c` (number, optional): Target setpoint in Celsius.
 - `temperature_f` (number, optional): Target setpoint in Fahrenheit.
-- `mode` (string, optional) One of `heat`, `cool`, `eco`, `off`.
+- `heat_c`, `heat_f` (number, optional): Heat·Cool: heat below this.
+- `cool_c`, `cool_f` (number, optional): Heat·Cool: cool above this.
+- `mode` (string, optional) One of `heat`, `cool`, `heatcool`, `eco`, `off`.
 
 ### `media_control(name?, room?, type?, command)`
 
@@ -151,5 +153,5 @@ Run an existing manually-runnable Google Home household automation by name. This
 Read by Index and agents; `instanceId` values in the functions above come from these.
 
 - `home/home`: name, id
-- `home/device`: name, room, type, capabilities, favorite (shown first on the watch), online, on, brightness, color_temperature, volume, muted, locked, thermostat_mode, setpoint, ambient_temperature
+- `home/device`: name, room, type, capabilities, favorite (shown first on the watch), online, on, brightness, color_temperature, volume, muted, locked, thermostat_mode, setpoint, setpoint_low, setpoint_high (Heat·Cool range), ambient_temperature
 - `home/automation`: name, manually_runnable, starters, actions
