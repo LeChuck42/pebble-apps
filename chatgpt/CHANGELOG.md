@@ -1,3 +1,8 @@
+## 0.5.5
+
+- Sending to a new ChatGPT chat no longer fails with "ChatGPT did not accept a new message (prepare)" when ChatGPT accepts the message without a routing token; it is sent without one.
+- The phone log now records the ChatGPT plan of the signed-in account, a line when ChatGPT lists no chats (with how many it returned), and why a sent message was not confirmed. No emails, ids, titles or message text.
+
 ## 0.5.4
 
 - "Tell the feed polish session to run the tests" now goes to the Codex or ChatGPT chat whose nickname or title matches "feed polish", with only "run the tests" as the message. Before, it went to the default destination with the whole sentence. It needs "to", ":" or "," after "chat", "session", "task" or "thread"; other messages are unchanged.

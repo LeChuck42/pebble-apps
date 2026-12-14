@@ -72,7 +72,7 @@ function solve(seed, difficulty, config, now) {
 
 /** The conversation id and the assistant's reply in a /f/conversation event stream (v1 deltas or full snapshots). */
 function parseStream(body) {
-  var result = { conversation: null, reply: '', done: false, error: false };
+  var result = { conversation: null, reply: '', done: false, error: '' };
   var current = null;
   var path = null;
   var op = null;
@@ -96,7 +96,8 @@ function parseStream(body) {
     if (!event || typeof event !== 'object') return;
     if (event.conversation_id && !result.conversation) result.conversation = event.conversation_id;
     if (event.type === 'message_stream_complete') result.done = true;
-    if (event.error) result.error = true;
+    // Only a short code is kept, so the log line can't carry message text.
+    if (event.error) result.error = typeof event.error === 'string' && /^[a-z_]{1,40}$/.test(event.error) ? event.error : 'yes';
     if (event.message && typeof event.message === 'object') return start(event);
     if (!('v' in event)) return;
     if ('p' in event) path = event.p;
@@ -152,9 +153,16 @@ function createChatGptChats(storage, fetch, now, auth) {
   async function list() {
     var session = await signedIn();
     var body = await (await call(session, 'GET', '/conversations?offset=0&limit=20&order=updated')).json();
-    return (body && body.items || []).filter(function (c) { return c && c.id && !c.is_archived; }).map(function (c) {
+    var items = body && Array.isArray(body.items) ? body.items : [];
+    var listed = items.filter(function (c) { return c && c.id && !c.is_archived; }).map(function (c) {
       return { kind: 'chat', id: c.id, label: String(c.title || 'New chat').slice(0, 80), state: 'chatgpt', updatedAt: millis(c.update_time || c.create_time) };
     });
+    // An account with chats in the ChatGPT app that lists none here is likely another account (MOB-18175).
+    if (!listed.length) {
+      console.log('ChatGPT listed no chats: items ' + (body && Array.isArray(body.items) ? body.items.length : 'missing') +
+        ', total ' + (body && typeof body.total === 'number' ? body.total : 'none') + ', plan ' + util.planOf(session.account.accessToken));
+    }
+    return listed;
   }
 
   /**
@@ -223,8 +231,10 @@ function createChatGptChats(storage, fetch, now, auth) {
     };
     if (id) turn.conversation_id = id;
     var prepared = await (await call(session, 'POST', '/f/conversation/prepare', Object.assign({ client_prepare_state: 'none' }, turn))).json();
-    if (!prepared || !prepared.conduit_token) throw refused('prepare', '/f/conversation/prepare', prepared);
-    headers['x-conduit-token'] = prepared.conduit_token;
+    // Some accounts get status "ok" with a null token (MOB-18175): that is sent on without the header.
+    if (prepared && prepared.conduit_token) headers['x-conduit-token'] = prepared.conduit_token;
+    else if (prepared && prepared.status === 'ok') console.log('ChatGPT prepare ok without a conduit token, plan ' + util.planOf(session.account.accessToken));
+    else throw refused('prepare', '/f/conversation/prepare', prepared);
     headers['Accept'] = 'text/event-stream';
     var message = {
       id: util.uuid(), author: { role: 'user' }, create_time: now() / 1000,
@@ -255,6 +265,8 @@ function createChatGptChats(storage, fetch, now, auth) {
     await posted;
     var stream = parseStream(await body);
     if (!stream.conversation || (stream.error && !stream.reply)) {
+      console.error('ChatGPT POST /f/conversation not confirmed: conversation ' + !!stream.conversation + ', reply ' + !!stream.reply +
+        ', done ' + stream.done + ', error ' + (stream.error || 'none'));
       throw PluginError('PLUGIN_UNAVAILABLE', 'ChatGPT did not confirm the message; check the chat before sending again.');
     }
     return receipt(stream.conversation);

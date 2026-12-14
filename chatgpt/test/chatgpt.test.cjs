@@ -15,7 +15,7 @@ const CONVERSATION = `POST ${API}/f/conversation`;
 const LIST = `GET ${API}/conversations`;
 
 function accessToken(exp = NOW / 1000 + 3600) {
-  const claims = { exp, 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-1', chatgpt_user_id: 'user-1' } };
+  const claims = { exp, 'https://api.openai.com/auth': { chatgpt_account_id: 'acct-1', chatgpt_user_id: 'user-1', chatgpt_plan_type: 'plus' } };
   return 'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
 }
 
@@ -66,7 +66,7 @@ function fixture({ routes = {}, storage = new Map(), clock = { now: NOW } } = {}
   let action, config, source;
   vm.runInNewContext(SOURCE, {
     fetch, btoa, atob, WebSocket: class {}, Date: FakeDate,
-    console: { log() {}, error: (line) => logs.push(line) },
+    console: { log: (line) => logs.push(line), error: (line) => logs.push(line) },
     Pebble: {
       secureStorage: {
         getItem: async (k) => (storage.has(k) ? storage.get(k) : null),
@@ -165,6 +165,24 @@ test('a 2xx answer without a token logs field names and short reasons only, and 
   assert.ok(!f.logs.some((l) => /secret-/.test(l)));
 });
 
+test('prepare answering ok with no conduit token sends without one; empty lists and sign-in log the plan only', async () => {
+  const f = fixture({ routes: { [PREPARE]: () => json(200, { status: 'ok', conduit_token: null }) } });
+  await f.signIn();
+  const result = await f.send({ message: 'hi', chat_id: 'new-chat' });
+  assert.equal(result.text, 'Started a new ChatGPT chat (chat_id c-1).');
+  assert.equal(f.call(CONVERSATION).init.headers['x-conduit-token'], undefined);
+  assert.ok(f.logs.includes('ChatGPT signed in, plan plus'), f.logs.join('\n'));
+  assert.ok(f.logs.includes('ChatGPT prepare ok without a conduit token, plan plus'), f.logs.join('\n'));
+
+  f.backend[LIST] = () => json(200, { items: [{ id: 'secret-1', title: 'secret-2', is_archived: true }], total: 1 });
+  await f.configure({ type: 'codex_chats' });
+  assert.ok(f.logs.includes('ChatGPT listed no chats: items 1, total 1, plan plus'), f.logs.join('\n'));
+  f.backend[LIST] = () => json(200, { detail: 'secret-3' });
+  await f.configure({ type: 'codex_chats' });
+  assert.ok(f.logs.includes('ChatGPT listed no chats: items missing, total none, plan plus'), f.logs.join('\n'));
+  assert.ok(!f.logs.some((l) => /secret-/.test(l)));
+});
+
 test('an Arkose check or an unsolvable proof of work refuses the send before anything is posted', async () => {
   const f = fixture({ routes: { [REQUIREMENTS]: () => json(200, { token: 't', arkose: { required: true, dx: 'x' } }) } });
   await f.signIn();
@@ -212,6 +230,10 @@ test('a stream of full message snapshots is read too, and a stream that only err
 
   f.backend[CONVERSATION] = () => sse(200, [{ conversation_id: 'c-2', error: 'Something went wrong' }, 'data: [DONE]']);
   assert.match((await f.send({ message: 'x', chat_id: 'new-chat' })).message, /did not confirm/);
+  assert.ok(f.logs.includes('ChatGPT POST /f/conversation not confirmed: conversation true, reply false, done true, error yes'), f.logs.join('\n'));
+  f.backend[CONVERSATION] = () => sse(200, [{ error: 'rate_limited' }, 'data: [DONE]']);
+  await f.send({ message: 'x', chat_id: 'new-chat' });
+  assert.ok(f.logs.includes('ChatGPT POST /f/conversation not confirmed: conversation false, reply false, done true, error rate_limited'), f.logs.join('\n'));
   f.backend[CONVERSATION] = () => sse(403, []);
   assert.equal((await f.send({ message: 'x', chat_id: 'new-chat' })).code, 'PERMISSION_DENIED');
 });

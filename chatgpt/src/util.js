@@ -64,6 +64,13 @@ function jwtClaims(token) {
   }
 }
 
+/** The ChatGPT plan named in an access token ("plus", "free", ...), or "unknown"; safe to log. */
+function planOf(accessToken) {
+  var auth = (jwtClaims(accessToken) || {})['https://api.openai.com/auth'];
+  var plan = auth && auth.chatgpt_plan_type;
+  return typeof plan === 'string' && /^[a-z_]{1,30}$/.test(plan) ? plan : 'unknown';
+}
+
 /** Epoch seconds or milliseconds as milliseconds; 0 when missing. */
 function toMillis(value) {
   var n = Number(value) || 0;
@@ -95,6 +102,6 @@ function messageSent(recipient, contactId, text) {
 
 module.exports = {
   PluginError: PluginError, base64: base64, base64url: base64url, fromBase64: fromBase64, utf8: utf8,
-  fromUtf8: fromUtf8, uuid: uuid, jwtClaims: jwtClaims, form: form, pick: pick, toMillis: toMillis,
+  fromUtf8: fromUtf8, uuid: uuid, jwtClaims: jwtClaims, planOf: planOf, form: form, pick: pick, toMillis: toMillis,
   messageSent: messageSent,
 };
