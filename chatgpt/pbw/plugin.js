@@ -98,6 +98,11 @@
           return null;
         }
       }
+      function planOf(accessToken) {
+        var auth = (jwtClaims(accessToken) || {})["https://api.openai.com/auth"];
+        var plan = auth && auth.chatgpt_plan_type;
+        return typeof plan === "string" && /^[a-z_]{1,30}$/.test(plan) ? plan : "unknown";
+      }
       function toMillis(value) {
         var n = Number(value) || 0;
         return n && n < 1e12 ? Math.round(n * 1e3) : n;
@@ -135,6 +140,7 @@
         fromUtf8,
         uuid,
         jwtClaims,
+        planOf,
         form,
         pick,
         toMillis,
@@ -1270,6 +1276,7 @@
           }
           var state = await exchange(sessionToken);
           await storage.setItem(AUTH_KEY, JSON.stringify(state));
+          console.log("ChatGPT signed in, plan " + util.planOf(state.accessToken));
           return state;
         }
         async function current() {
@@ -6479,7 +6486,7 @@
         }
       }
       function parseStream(body) {
-        var result = { conversation: null, reply: "", done: false, error: false };
+        var result = { conversation: null, reply: "", done: false, error: "" };
         var current = null;
         var path = null;
         var op = null;
@@ -6506,7 +6513,7 @@
           if (!event || typeof event !== "object") return;
           if (event.conversation_id && !result.conversation) result.conversation = event.conversation_id;
           if (event.type === "message_stream_complete") result.done = true;
-          if (event.error) result.error = true;
+          if (event.error) result.error = typeof event.error === "string" && /^[a-z_]{1,40}$/.test(event.error) ? event.error : "yes";
           if (event.message && typeof event.message === "object") return start(event);
           if (!("v" in event)) return;
           if ("p" in event) path = event.p;
@@ -6558,11 +6565,16 @@
         async function list() {
           var session = await signedIn();
           var body = await (await call(session, "GET", "/conversations?offset=0&limit=20&order=updated")).json();
-          return (body && body.items || []).filter(function(c) {
+          var items = body && Array.isArray(body.items) ? body.items : [];
+          var listed = items.filter(function(c) {
             return c && c.id && !c.is_archived;
           }).map(function(c) {
             return { kind: "chat", id: c.id, label: String(c.title || "New chat").slice(0, 80), state: "chatgpt", updatedAt: millis(c.update_time || c.create_time) };
           });
+          if (!listed.length) {
+            console.log("ChatGPT listed no chats: items " + (body && Array.isArray(body.items) ? body.items.length : "missing") + ", total " + (body && typeof body.total === "number" ? body.total : "none") + ", plan " + util.planOf(session.account.accessToken));
+          }
+          return listed;
         }
         async function sentinel(session) {
           var config = browserConfig(now);
@@ -6630,8 +6642,9 @@
           };
           if (id) turn.conversation_id = id;
           var prepared = await (await call(session, "POST", "/f/conversation/prepare", Object.assign({ client_prepare_state: "none" }, turn))).json();
-          if (!prepared || !prepared.conduit_token) throw refused("prepare", "/f/conversation/prepare", prepared);
-          headers["x-conduit-token"] = prepared.conduit_token;
+          if (prepared && prepared.conduit_token) headers["x-conduit-token"] = prepared.conduit_token;
+          else if (prepared && prepared.status === "ok") console.log("ChatGPT prepare ok without a conduit token, plan " + util.planOf(session.account.accessToken));
+          else throw refused("prepare", "/f/conversation/prepare", prepared);
           headers["Accept"] = "text/event-stream";
           var message = {
             id: util.uuid(),
@@ -6676,6 +6689,7 @@
           await posted;
           var stream = parseStream(await body);
           if (!stream.conversation || stream.error && !stream.reply) {
+            console.error("ChatGPT POST /f/conversation not confirmed: conversation " + !!stream.conversation + ", reply " + !!stream.reply + ", done " + stream.done + ", error " + (stream.error || "none"));
             throw PluginError("PLUGIN_UNAVAILABLE", "ChatGPT did not confirm the message; check the chat before sending again.");
           }
           return receipt(stream.conversation);

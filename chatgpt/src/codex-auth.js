@@ -93,6 +93,7 @@ function createCodexAuth(storage, fetch, now) {
     }
     var state = await exchange(sessionToken);
     await storage.setItem(AUTH_KEY, JSON.stringify(state));
+    console.log('ChatGPT signed in, plan ' + util.planOf(state.accessToken));
     return state;
   }
 
