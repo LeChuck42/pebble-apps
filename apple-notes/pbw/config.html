@@ -40,7 +40,7 @@
   <div id="connectRow" class="row">
     <button id="apple-sign-in">Sign in with Apple/iCloud</button>
   </div>
-  <p id="keep-signed-in-hint" class="hint">Check “Keep me signed in” during Apple sign-in so your session lasts longer.</p>
+  <p id="keep-signed-in-hint" class="hint">Make sure “Keep me signed in” is checked during Apple sign-in so your session lasts longer.</p>
 
   <section id="destination" class="hidden">
     <h2>How incoming notes save</h2>
@@ -247,6 +247,7 @@
           domain: 'icloud.com',
           allCookies: true,
           userAgent: ICLOUD_USER_AGENT,
+          defaultChecked: [{ origin: 'https://idmsa.apple.com', id: 'remember-me' }],
         });
       } catch (error) {
         say('Apple/iCloud sign-in could not start: ' + (error && error.message ? error.message : String(error)));

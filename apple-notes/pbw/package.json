@@ -1,7 +1,7 @@
 {
   "name": "apple-notes",
   "author": "Core Devices",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "pebble": {
     "displayName": "Apple Notes",
     "uuid": "04a1a397-7447-4d81-a378-3508ca0de95c",
