@@ -19,12 +19,13 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 .orgs label { display:flex; gap:10px; align-items:center; padding:12px 0; border-top:1px solid var(--line); } .orgs label:first-child { border-top:0; }
 input[type=radio] { width:20px; height:20px; accent-color:var(--accent); margin:0; }
 details { margin:16px 0; } summary { cursor:pointer; color:var(--muted); min-height:36px; } #status { font-size:14px; color:var(--muted); margin:12px 0; } [hidden] { display:none!important; }
-#blocked { padding:12px 14px; border-radius:12px; margin:0 0 16px; background:#fdecc8; color:#5c3d00; font-size:14px; line-height:1.45; } #blocked strong { display:block; }
+.alert { padding:12px 14px; border-radius:12px; background:#fdecc8; color:#5c3d00; font-size:14px; line-height:1.45; }
+#blocked { margin:0 0 16px; } #blocked strong { display:block; } #destWarning { margin:10px 0 0; }
 @media(prefers-color-scheme:dark) { :root { --bg:#20201e; --card:#2b2a27; --ink:#f4f1ec; --muted:#bdb7af; --line:#49463f; --accent:#c76b46; } }
 </style>
 </head>
 <body>
-<p id="blocked" role="alert" hidden></p>
+<p id="blocked" class="alert" role="alert" hidden></p>
 <h1>Claude</h1>
 <section id="signedOut">
 <p class="hint">Send messages to Claude, Claude Code and Duet.</p>
@@ -45,6 +46,7 @@ details { margin:16px 0; } summary { cursor:pointer; color:var(--muted); min-hei
 <div class="route">
 <div class="hint">When Index hold-to-speak is set to Claude</div>
 <select id="destination" aria-label="Hold to speak goes to"></select>
+<p id="destWarning" class="alert" role="status" hidden></p>
 </div>
 </div>
 <div class="card">
@@ -80,7 +82,7 @@ document.addEventListener('click', function (event) {
 });
 
 const $ = id => document.getElementById(id);
-let busy = false, state = {configured:false}, rows = [], envs = null, duet = false;
+let busy = false, state = {configured:false}, rows = [], envs = null, duet = false, duetProtected = false;
 const say = text => { $('status').textContent = text; };
 async function send(message) {
   const result = await Pebble.sendMessage('plugin', message);
@@ -119,11 +121,23 @@ function render(next) {
   }));
   fill($('organization'), [[null, state.organizations.map(o => [o.id, o.name])]], state.organization || '');
   const all = allRows(), loaded = all.slice(0, rows.length), value = current(), known = rows.some(r => r.session_id === value);
+  const duetBlocked = duetProtected || !!state.duetBlocked, duetWarn = duetBlocked || !!state.trustedDevices;
   // Android's native picker ignores optgroup CSS, so the labels carry the separation themselves.
-  fill($('destination'), [[null, (duet || state.kind === 'duet' ? [['duet:main', 'Claude Duet']] : []).concat([['new', 'New Claude chat']])],
+  fill($('destination'), [[null, [['new', 'New Claude chat']].concat(duet || state.kind === 'duet'
+      ? [['duet:main', 'Claude Duet' + (duetWarn ? ' (trusted devices only)' : '')]] : [])],
     ['── CLAUDE CHATS ──', loaded.filter(r => r.kind === 'chat').map(r => [r.session_id, label(r)])],
-    ['── CLAUDE CODE SESSIONS ──', loaded.filter(r => r.kind === 'code').map(r => [r.session_id, label(r)])],
+    ['── CLAUDE CODE SESSIONS ──', loaded.filter(r => r.kind === 'code').map(r => [r.session_id, label(r) + (r.elevated ? ' (trusted devices only)' : '')])],
     [null, value && value !== 'new' && value !== 'duet:main' && !known ? [[value, state.selected.title]] : []]], value);
+  const selectedRow = rows.find(r => r.session_id === value);
+  const warn = value === 'duet:main' && duetWarn
+    ? (duetBlocked
+      ? 'Claude accepts Duet messages only from trusted devices, and this plugin cannot be added as one. Sends to Duet will be blocked; pick "New Claude chat" instead.'
+      : 'Your Claude organization requires trusted devices. Sends to Duet from this plugin may be blocked; pick "New Claude chat" instead.')
+    : value.startsWith('code:') && ((selectedRow && selectedRow.elevated) || state.trustedDevices)
+      ? 'Claude requires a trusted device for this Code session, and this plugin cannot be added as one. Sends may be blocked; Claude chats still work.'
+      : '';
+  $('destWarning').textContent = warn;
+  $('destWarning').hidden = !warn;
   const env = state.environment, envList = envs || [];
   fill($('environment'), [[null, envList.map(e => [e.id, 'New Code session on ' + e.name + (e.online ? '' : ' (offline)')])
     .concat(env && !envList.some(e => e.id === env.id) ? [[env.id, 'New Code session on ' + env.name + (envs ? ' (unavailable)' : '')]] : [])
@@ -144,15 +158,15 @@ async function run(fn) {
   finally { busy = false; document.querySelectorAll('button,select,input').forEach(el => { el.disabled = false; }); render(); }
 }
 // Loads chats, Code sessions, computers and Duet for the chosen organization.
-async function load() {
+async function load(refreshOrgs = true) {
   if (!state.organization) return;
   say('Loading…');
   // Each list loads on its own, so one failure doesn't hide the others.
-  const [chats, code, e, d] = await Promise.all([send({type:'list',kind:'chat'}), send({type:'list',kind:'code'}),
-    send({type:'environments'}), send({type:'duet_available'})].map(p => p.catch(() => null)));
+  const [chats, code, e, d, refreshed] = await Promise.all([send({type:'list',kind:'chat'}), send({type:'list',kind:'code'}),
+    send({type:'environments'}), send({type:'duet_available'}), refreshOrgs ? send({type:'refresh_orgs'}) : null].map(p => Promise.resolve(p).catch(() => null)));
   rows = (chats ? chats.sessions : []).concat(code ? code.sessions : []);
-  envs = e ? e.environments : null; duet = !!(d && d.available);
-  if (d && d.status) state = d.status;
+  envs = e ? e.environments : null; duet = !!(d && d.available); duetProtected = !!(d && d.deviceProtected);
+  if (refreshed && refreshed.configured) state = refreshed;
   const failed = [chats ? '' : 'chats', code ? '' : 'Code sessions', e ? '' : 'computers'].filter(Boolean);
   say(failed.length ? 'Could not load ' + failed.join(', ') + '. Try Reload under Account.' : '');
 }
@@ -162,11 +176,12 @@ $('signin').onclick = () => run(async () => {
   const cookies = await Pebble.webSignIn({url:'https://claude.ai/login',cookies:['sessionKey'],domain:'claude.ai'});
   if (!cookies) { say('Sign-in cancelled.'); return; }
   render(await send({type:'connect',session_key:cookies.sessionKey}));
-  say(''); await load();
+  say(''); await load(false);
 });
 async function chooseOrg(id) {
-  rows = []; envs = null;
-  render(await send({type:'organization',id})); await load();
+  const next = await send({type:'organization',id});
+  rows = []; envs = null; duet = false; duetProtected = false;
+  render(next); await load(false);
 }
 $('orgContinue').onclick = () => run(async () => {
   const picked = document.querySelector('input[name=org]:checked');
@@ -193,7 +208,8 @@ $('saveNickname').onclick = () => run(async () => {
 });
 $('refresh').onclick = () => run(load);
 $('orgDisconnect').onclick = $('disconnect').onclick = () => run(async () => {
-  rows = []; envs = null; render(await send({type:'disconnect'})); say('Disconnected.');
+  const next = await send({type:'disconnect'});
+  rows = []; envs = null; duet = false; duetProtected = false; render(next); say('Disconnected.');
 });
 function showBlocked({ host, sure }) {
   const banner = $('blocked'), title = document.createElement('strong');

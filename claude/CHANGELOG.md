@@ -1,3 +1,9 @@
+## 0.5.7
+
+- New setups now default to "New Claude chat" instead of Claude Duet. Claude Duet stays available to pick in settings, and existing Duet selections are kept.
+- Detects when Claude requires trusted devices for Duet, your organization, or a Claude Code session (and remembers if a Duet send is blocked), shows a warning under Hold to speak, and explains the trusted-devices limit on blocked Duet/Code sends instead of pointing to browser sign-in.
+- Logs scrubbed error details (Cloudflare status, content type, error code and message without IDs or HTML) when Claude returns HTTP 403 or 409, so bug reports show why a send was refused.
+
 ## 0.5.6
 
 - Messages to new and existing Claude chats now carry your enabled Claude connectors and web search, so Claude can use connected tools like Calendar and Linear from the ring.

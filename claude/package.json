@@ -1,7 +1,7 @@
 {
   "name": "claude",
   "author": "Core Devices",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -26,7 +26,7 @@
       }
     ],
     "plugin": {
-      "description": "Send messages to your Claude conversations and Claude Code sessions. With no chat named, starts a new Claude chat, or sends to the default Claude chat or Claude Code session chosen in settings. Supports chat nicknames. Say \"start a new task\" to start a new Claude Code session on the computer or environment chosen in settings. Sign in in settings. When Claude Duet is selected in settings (the default when the account has it), sends to its main conversation.",
+      "description": "Send messages to your Claude conversations and Claude Code sessions. With no chat named, starts a new Claude chat, or sends to the default Claude chat or Claude Code session chosen in settings. Supports chat nicknames. Say \"start a new task\" to start a new Claude Code session on the computer or environment chosen in settings. Sign in in settings. When Claude Duet is selected in settings, sends to its main conversation.",
       "script": "src/plugin/index.js",
       "sources": [
         {

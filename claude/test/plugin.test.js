@@ -239,9 +239,16 @@ test('old connection state keeps sign-in and default; nicknames stay organizatio
   await f.config({type:'organization',id:ORG});
   assert.equal((await f.config({type:'list',kind:'chat'})).sessions[0].nickname,'personal');
 });
-test('409 reports conflict and does not retry a send',async()=>{
-  const f=fixture({['POST '+POST]:()=>json({},409)});await f.connect();
+test('409 reports conflict, logs scrubbed reason, and does not retry a send',async()=>{
+  const headers=h=>({get:n=>h[n.toLowerCase()]??null});
+  const f=fixture({['POST '+POST]:()=>({...json({type:'error',error:{type:'conflict_error',code:'pending_tool',message:'Busy on '+LEAF+' and toolu_abc123\nFORGED: line'}},409),
+    headers:headers({'content-type':'application/json; charset=utf-8'})})});await f.connect();
   const r=await sendChat(f);assert.match(r.message,/conflict/i);assert.match(r.message,/do not automatically retry/i);assert.equal(posts(f).length,1);
+  assert.ok(f.errors.includes('Claude /api/organizations/:id/chat_conversations/:id/completion HTTP 409: cf=none application/json conflict_error/pending_tool: Busy on :id and :id FORGED: line'),f.errors.join('\n'));
+  // Unreadable body still logs cleanly without altering the conflict error.
+  const g=fixture({['POST '+POST]:()=>({status:409,headers:{},json:async()=>{throw new Error('bad');}})});await g.connect();
+  assert.match((await sendChat(g)).message,/conflict/i);
+  assert.ok(g.errors.includes('Claude /api/organizations/:id/chat_conversations/:id/completion HTTP 409: cf=none no-content-type unknown'),g.errors.join('\n'));
 });
 
 test('generic send forwards status unchanged to saved default without listing or reading history',async()=>{
@@ -495,24 +502,23 @@ test('existing exact nicknames take precedence over Duet name aliases',async()=>
   await f.config({type:'kind',kind:'duet'});
   assert.equal((await f.action('send_to_agent',{message:'test',chat_id:'Duet'})).session_id,'chat:'+CHAT);
 });
-test('Duet detection makes Duet the default only when no destination was chosen, creating nothing',async()=>{
+test('Duet detection leaves new setups on New Claude chat and reports deviceProtected',async()=>{
   const f=duetFixture();
   assert.equal((await f.config({type:'duet_available'})).available,false);assert.equal(f.calls.length,0);
   await f.connect();
-  const first=await f.config({type:'duet_available'});
-  assert.equal(first.available,true);assert.equal(first.status.kind,'duet');
-  assert.equal((await f.config({type:'status'})).kind,'duet');assert.equal(posts(f).length,0);
-  // A destination the user picked is never overwritten.
-  await f.config({type:'kind',kind:'claude'});await f.config({type:'mode',mode:'new_chat'});
   const before=JSON.stringify([...f.storage]);
-  const again=await f.config({type:'duet_available'});
-  assert.equal(again.available,true);assert.equal(again.status,undefined);
-  assert.equal(JSON.stringify([...f.storage]),before);
-  // A choice saved while discovery is still in flight also wins.
-  const g=duetFixture();await g.connect();
-  g.routes['GET '+DUET]=async()=>{await g.config({type:'kind',kind:'claude'});return json({channel:duet()});};
-  const raced=await g.config({type:'duet_available'});
-  assert.equal(raced.status,undefined);assert.equal((await g.config({type:'status'})).kind,'claude');
+  const first=await f.config({type:'duet_available'});
+  assert.equal(first.available,true);assert.equal(first.deviceProtected,false);assert.equal(first.status,undefined);
+  assert.equal((await f.config({type:'status'})).kind,'claude');
+  assert.equal((await f.config({type:'status'})).mode,'new_chat');
+  assert.equal(JSON.stringify([...f.storage]),before);assert.equal(posts(f).length,0);
+  f.routes['GET '+DUET]=()=>json({channel:{...duet(),device_protected:true}});
+  const prot=await f.config({type:'duet_available'});
+  assert.equal(prot.available,true);assert.equal(prot.deviceProtected,true);
+  // An existing Duet selection stays intact.
+  await f.config({type:'kind',kind:'duet'});
+  assert.equal((await f.config({type:'duet_available'})).deviceProtected,true);
+  assert.equal((await f.config({type:'status'})).kind,'duet');
 });
 test('Duet detection hides missing, disabled, and unverified conversations without breaking sign-in',async()=>{
   for(const response of [()=>json({}),()=>json({channel:{...duet(),disabled_by_plan:true}}),()=>json({},403),()=>json({},500),()=>{throw new Error('offline');}]) {
@@ -785,4 +791,92 @@ test('failing MCP servers do not block chat sends and server UUIDs are redacted 
   assert.equal((await g.action('send_to_agent',{message:'hi'})).ok,true);
   const body=JSON.parse(posts(g)[1].init.body);
   assert.equal(body.tools,undefined);assert.equal(body.timezone,'UTC');
+});
+
+test('403 logs scrubbed details, flags trusted devices only on non-Cloudflare /v1/code/ POSTs, and tracks duetBlocked',async()=>{
+  const headers=h=>({get:n=>h[n.toLowerCase()]??null});
+  const DUET_POST='POST /v1/code/channels/'+CHANNEL+'/messages';
+  // JSON 403 on Duet POST: trusted-devices copy, scrubbed log, duetBlocked set, cleared on org switch or success.
+  const f=duetFixture({
+    'GET /api/organizations':()=>json([{uuid:ORG,name:'A'},{uuid:OTHER,name:'B'}]),
+    [DUET_POST]:()=>({...json({type:'error',secret:'secret-cookie',error:{type:'permission_error',details:{error_code:'untrusted_device'},message:'Blocked '+CHANNEL+'\r\nreq_xyz'}},403),
+      headers:headers({'content-type':'application/json; charset=UTF-8'})}),
+  });
+  await f.connect();await f.config({type:'organization',id:ORG});await f.config({type:'kind',kind:'duet'});
+  const r=await f.action('send_to_agent',{message:'test'});
+  assert.equal(r.code,'PERMISSION_DENIED');assert.match(r.message,/trusted devices/);assert.equal(posts(f).length,1);
+  assert.ok(f.errors.includes('Claude /v1/code/channels/:id/messages HTTP 403: cf=none application/json permission_error/untrusted_device: Blocked :id :id'),f.errors.join('\n'));
+  assert.ok(!f.errors.some(e=>e.includes('secret-cookie')));
+  assert.equal((await f.config({type:'status'})).duetBlocked,true);
+  // Storage failure when clearing duetBlocked after a delivered send must not report an error.
+  f.routes[DUET_POST]=()=>json({message_id:'cmsg_ok123'});
+  const realSet=f.sandbox.Pebble.secureStorage.setItem;
+  f.sandbox.Pebble.secureStorage.setItem=async()=>{throw new Error('disk full');};
+  assert.equal((await f.action('send_to_agent',{message:'retry manually'})).ok,true);
+  f.sandbox.Pebble.secureStorage.setItem=realSet;
+  assert.equal((await f.action('send_to_agent',{message:'clear flag'})).ok,true);
+  assert.equal((await f.config({type:'status'})).duetBlocked,false);
+  // Org switch clears duetBlocked too.
+  f.routes[DUET_POST]=()=>json({error:{type:'permission_error',message:'untrusted'}},403);
+  await f.action('send_to_agent',{message:'blocked again'});
+  assert.equal((await f.config({type:'status'})).duetBlocked,true);
+  assert.equal((await f.config({type:'organization',id:OTHER})).duetBlocked,false);
+  // Cloudflare HTML, text/plain, and unreadable 403s keep generic message and do not set duetBlocked.
+  for (const [resp, expectedLog] of [
+    [{status:403,headers:headers({'content-type':'text/html; charset=UTF-8','cf-mitigated':'challenge'}),json:async()=>{throw new Error('should not parse html');}},
+      'Claude /v1/code/channels/:id/messages HTTP 403: cf=challenge text/html unknown'],
+    [{status:403,headers:headers({'content-type':'text/plain'}),json:async()=>{throw new Error('plain');}},
+      'Claude /v1/code/channels/:id/messages HTTP 403: cf=none text/plain unknown'],
+    [{status:403,get headers(){throw new Error('broken');},json:async()=>({error:{type:'permission_error'}})}, null],
+  ]) {
+    const cf=duetFixture({[DUET_POST]:()=>resp});
+    await cf.connect();await cf.config({type:'kind',kind:'duet'});
+    const cfr=await cf.action('send_to_agent',{message:'test'});
+    assert.equal(cfr.code,'PERMISSION_DENIED');assert.match(cfr.message,/browser verification/);
+    assert.equal((await cf.config({type:'status'})).duetBlocked,false);
+    if (expectedLog) assert.ok(cf.errors.includes(expectedLog),cf.errors.join('\n'));
+  }
+  // Snake_case error codes stay intact while reflected cookies and sk-ant- tokens are redacted.
+  const sec=duetFixture({[DUET_POST]:()=>({...json({error:{type:'org_policy_blocked',code:'session_stale_relogin',message:'Bad secret-cookie and sessionKey=abc123; sk-ant-sid01-xyz on '+CHANNEL}},403),
+    headers:headers({'content-type':'application/json'})})});
+  await sec.connect();await sec.config({type:'kind',kind:'duet'});
+  await sec.action('send_to_agent',{message:'test'});
+  assert.ok(sec.errors.includes('Claude /v1/code/channels/:id/messages HTTP 403: cf=none application/json org_policy_blocked/session_stale_relogin: Bad :secret and :secret; :secret on :id'),sec.errors.join('\n'));
+  assert.ok(!sec.errors.some(e=>/secret-cookie|abc123|sk-ant-/.test(e)));
+  // GET /v1/code/ 403 and chat completion 403 keep generic message; Code POST 403 gets trusted-devices copy.
+  const chat403=fixture({['POST '+POST]:()=>json({error:{type:'permission_error',message:'Slack blocked'}},403)});
+  await chat403.connect();assert.match((await sendChat(chat403)).message,/browser verification/);
+  const get403=fixture({['GET '+CDETAIL]:()=>json({error:{type:'permission_error',message:'no'}},403)});
+  await get403.connect();assert.match((await sendCode(get403)).message,/browser verification/);
+  const code403=fixture({['POST '+CPOST]:()=>json({error:{type:'permission_error',code:'untrusted_device',message:'no'}},403)});
+  await code403.connect();assert.match((await sendCode(code403)).message,/trusted devices/);
+});
+
+test('organization trusted-devices setting and elevated Code sessions are exposed for pre-send warnings',async()=>{
+  const f=fixture({
+    'GET /api/organizations':()=>json([
+      {uuid:ORG,name:'Personal',settings:{claude_code_trusted_devices_required:true}},
+      {uuid:OTHER,name:'Team',settings:{claude_code_trusted_devices_required:false}},
+      {uuid:CHAT,name:'Cowork',settings:{cowork_trusted_devices_required:true}},
+    ]),
+    'GET /v1/code/sessions?limit=100':()=>json({data:[
+      {id:CODE,title:'Mac',security_tier:'elevated'},
+      {id:'cse_plain',title:'Cloud',security_tier:'standard'},
+    ],next_cursor:null}),
+  });
+  await f.connect();
+  assert.equal((await f.config({type:'organization',id:ORG})).trustedDevices,true);
+  const sessions=(await f.config({type:'list',kind:'code'})).sessions;
+  assert.equal(sessions.find(s=>s.session_id==='code:'+CODE).elevated,true);
+  assert.equal(sessions.find(s=>s.session_id==='code:cse_plain').elevated,undefined);
+  assert.equal((await f.config({type:'organization',id:OTHER})).trustedDevices,false);
+  assert.equal((await f.config({type:'organization',id:CHAT})).trustedDevices,true);
+  // Existing signed-in single-org user upgraded without trustedDevices picks it up via refresh_orgs.
+  const up=fixture({'GET /api/organizations':()=>json([{uuid:ORG,name:'Personal',settings:{claude_code_trusted_devices_required:true}}])});
+  legacy(up,{kind:'claude',mode:'default_chat',selected:{session_id:'chat:'+CHAT,title:'Planning'}});
+  assert.equal((await up.config({type:'status'})).trustedDevices,false);
+  const refreshed=await up.config({type:'refresh_orgs'});
+  assert.equal(refreshed.trustedDevices,true);
+  assert.equal(refreshed.selected.session_id,'chat:'+CHAT);
+  assert.equal((await up.config({type:'status'})).trustedDevices,true);
 });

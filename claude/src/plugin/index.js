@@ -17,6 +17,11 @@ var NEW_TASK = ['new task', 'new code', 'new session', 'new code session'];
 var ENV_ID = /^env_[A-Za-z0-9_-]{1,120}$/;
 var TOOL_NAME = /^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$/;
 var APPROVAL_HASH = /-[0-9a-f]{32}$/;
+var LOG_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+var LOG_PREFIX_ID = /\b(?:chan|cse|session|cmsg|env|org|toolu|msg|req)_[A-Za-z0-9_-]+/gi;
+var LOG_SECRET = /sessionKey=[^\s;,'"]+|\bsk-ant-[A-Za-z0-9_-]+/gi;
+var LOG_CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+var TRUSTED_DEVICE_MSG = 'Claude blocked this send. It accepts Duet and Code messages only from trusted devices, and this plugin cannot be added as one. Claude chats still work: pick "New Claude chat" under Hold to speak in Claude plugin settings.';
 // Reads for a just-posted chat turn while its reply streams. Claude saved one ~2.4 s after the POST
 // (November 18, 2026); plugins have no timers, so back-to-back reads are bounded by time and count.
 var TURN_WAIT_MS = 12000, TURN_READS = 40, ACTION_BUDGET_MS = 17000;
@@ -120,6 +125,33 @@ function hasOwn(obj, key) {
 }
 function plainObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+function cleanLog(value, max, scrubPrefixes, cookie) {
+  if (value === undefined || value === null || value === '') return '';
+  var text = String(value);
+  if (cookie) text = text.split(cookie).join(':secret');
+  text = text.replace(LOG_CTRL, ' ').replace(LOG_SECRET, ':secret').replace(LOG_UUID, ':id');
+  if (scrubPrefixes) text = text.replace(LOG_PREFIX_ID, ':id');
+  return text.trim().slice(0, max);
+}
+async function readErrorInfo(response, cookie) {
+  var header = function (name) {
+    return response.headers && typeof response.headers.get === 'function' ? response.headers.get(name) : null;
+  };
+  var cf = cleanLog(header('cf-mitigated'), 40, false, cookie);
+  var contentType = cleanLog(String(header('content-type') || '').split(';')[0], 60, false, cookie);
+  var isHtml = /html/i.test(contentType);
+  var body = null;
+  try { if (!isHtml) body = await response.json(); } catch (_) { /* Unreadable or non-JSON body. */ }
+  var obj = plainObject(body), err = obj && plainObject(obj.error), details = err && plainObject(err.details);
+  // Keep snake_case error codes intact (e.g. session_stale_relogin, org_policy_blocked); only scrub prefixed IDs in free text.
+  var errType = cleanLog((err && err.type) || (obj && obj.type), 60, false, cookie);
+  var errCode = cleanLog((err && (err.code || err.error_code || err.reason)) ||
+    (details && (details.error_code || details.code || details.reason)) ||
+    (obj && (obj.code || obj.error_code || obj.reason)), 60, false, cookie);
+  var message = cleanLog((err && err.message) || (typeof (obj && obj.error) === 'string' && obj.error) ||
+    (obj && (obj.message || obj.detail)), 200, true, cookie);
+  return { cf: cf, contentType: contentType, hasJson: !!obj, isCloudflare: !!cf || isHtml, errType: errType, errCode: errCode, message: message };
 }
 function isToolDisabled(enabledMap, enabledKey, serverUuid) {
   if (!enabledMap) return false;
@@ -268,10 +300,16 @@ function createService(storage, fetch, now) {
     var prefix = chosenKind(state) === 'code' ? 'code:' : 'chat:';
     return state && state.selected && state.selected.session_id.indexOf(prefix) === 0 ? state.selected : null;
   }
+  function orgTrustedDevices(state) {
+    if (!state || !Array.isArray(state.organizations) || !state.org) return false;
+    var org = state.organizations.filter(function (o) { return o && o.id === state.org; })[0];
+    return !!(org && org.trustedDevices);
+  }
   function status(state) {
     var selected = defaultChat(state);
     return state ? { configured: true, organizations: state.organizations, organization: state.org, kind: chosenKind(state), mode: mode(state),
       environment: state.environment || null, nicknames: nicknames(state),
+      duetBlocked: !!state.duetBlocked, trustedDevices: orgTrustedDevices(state),
       selected: selected ? Object.assign({}, selected, { nickname: nickname(state, selected.session_id) }) : null } : { configured: false };
   }
   // A failed POST is reported as uncertain delivery unless the caller says the request sent nothing.
@@ -306,8 +344,25 @@ function createService(storage, fetch, now) {
     }
     if (response.status < 200 || response.status >= 300) console.error('Claude ' + method + ' ' + route + ': HTTP ' + response.status);
     if (response.status === 401) throw PluginError('AUTH_REQUIRED', 'Claude sign-in expired. Sign in again in settings.');
-    if (response.status === 403) throw PluginError('PERMISSION_DENIED', 'Claude blocked this request. Open Claude to check sign-in, browser verification, or organization access.');
-    if (response.status === 409) throw PluginError('PLUGIN_UNAVAILABLE', 'Claude reported a session conflict (HTTP 409). Read the session to check its current state before sending again; do not automatically retry.');
+    if (response.status === 403 || response.status === 409) {
+      // Scrubbed reason for bug reports (MOB-18201, MOB-18394): ids, control chars and HTML are never logged.
+      var info = {};
+      try {
+        info = await readErrorInfo(response, state && state.cookie);
+        var kind = info.errType + (info.errCode && info.errCode !== info.errType ? '/' + info.errCode : '');
+        console.error('Claude ' + route + ' HTTP ' + response.status + ': cf=' + (info.cf || 'none') +
+          ' ' + (info.contentType || 'no-content-type') + ' ' + (kind || 'unknown') +
+          (info.message ? ': ' + info.message : ''));
+      } catch (_) { /* Logging must not alter the error below. */ }
+      if (response.status === 403) {
+        var isCodePost = method === 'POST' && path.indexOf('/v1/code/') === 0 && !!info.hasJson && !info.isCloudflare;
+        var denied = PluginError('PERMISSION_DENIED', isCodePost ? TRUSTED_DEVICE_MSG
+          : 'Claude blocked this request. Open Claude to check sign-in, browser verification, or organization access.');
+        if (isCodePost) denied.trustedDeviceBlocked = true;
+        throw denied;
+      }
+      throw PluginError('PLUGIN_UNAVAILABLE', 'Claude reported a session conflict (HTTP 409). Read the session to check its current state before sending again; do not automatically retry.');
+    }
     if (response.status === 429) throw PluginError('RATE_LIMITED', 'Claude is rate limiting requests. Wait before trying again.');
     if (response.status === 404) throw PluginError('NOT_FOUND', 'This Claude session is no longer available in the selected organization.');
     if (response.status < 200 || response.status >= 300) {
@@ -320,12 +375,25 @@ function createService(storage, fetch, now) {
     var response = await call(state, 'GET', path);
     try { return await response.json(); } catch (_) { throw unavailable(); }
   }
+  async function setDuetBlocked(org, blocked) {
+    try {
+      var latest = await load();
+      if (!latest || latest.org !== org || !!latest.duetBlocked === blocked) return;
+      if (blocked) latest.duetBlocked = true; else delete latest.duetBlocked;
+      await save(latest);
+    } catch (_) { /* Never mask a refusal or turn a delivered send into an error. */ }
+  }
   async function organizations(cookie) {
     var rows = await json({ cookie: cookie }, '/api/organizations');
     if (!Array.isArray(rows) || rows.length === 0) throw unavailable();
     return rows.map(function (row) {
       if (!row || !UUID.test(row.uuid)) throw unavailable();
-      return { id: row.uuid, name: typeof row.name === 'string' ? row.name : row.uuid };
+      var org = { id: row.uuid, name: typeof row.name === 'string' ? row.name : row.uuid };
+      var settings = plainObject(row.settings);
+      if (settings && (settings.claude_code_trusted_devices_required === true || settings.cowork_trusted_devices_required === true)) {
+        org.trustedDevices = true;
+      }
+      return org;
     });
   }
   function cursorParam(cursor) {
@@ -365,7 +433,7 @@ function createService(storage, fetch, now) {
     var sessions = rows.map(function (row) {
       var id = kind === 'chat' ? row.uuid : row.id;
       sessionRef(kind + ':' + id);
-      return { session_id: kind + ':' + id, kind: kind,
+      var session = { session_id: kind + ':' + id, kind: kind,
         nickname: nickname(state, kind + ':' + id), isDefault: !!defaultChat(state) && defaultChat(state).session_id === kind + ':' + id,
         title: (kind === 'chat' ? row.name : row.title) || 'Untitled',
         status: row.status || '', connection: row.connection_status || '',
@@ -373,6 +441,8 @@ function createService(storage, fetch, now) {
         updated_at: row.last_event_at || row.updated_at || '',
         archived: kind === 'chat' ? row.is_archived === true : row.status === 'archived',
         url: ORIGIN + '/' + kind + '/' + id };
+      if (kind === 'code' && row.security_tier === 'elevated') session.elevated = true;
+      return session;
     });
     sessions.sort(function (a, b) { return (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0); });
     var next = Array.isArray(data) ? null : data.next_cursor || data.cursor || null;
@@ -408,20 +478,24 @@ function createService(storage, fetch, now) {
   async function config(message) {
     switch (message && message.type) {
       case 'status': return status(await load());
+      case 'refresh_orgs': {
+        var state = await load();
+        if (!state || !validCookie(state.cookie)) return status(state);
+        var orgs = await organizations(state.cookie);
+        var latest = await load();
+        if (!latest || latest.cookie !== state.cookie || latest.org !== state.org) return status(latest);
+        latest.organizations = orgs;
+        await save(latest);
+        return status(latest);
+      }
       case 'duet_available': {
         var state = await load();
         if (!state || !UUID.test(state.org)) return { available: false };
-        try { await duetProject(state); }
+        var channel;
+        try { channel = await duetProject(state); }
         catch (_) { return { available: false }; }
-        // Duet becomes the default only for a destination never chosen (no kind, mode or default saved).
-        // Re-read first: settings may have changed, disconnected or switched organization meanwhile.
-        var current = await load();
-        if (current && current.org === state.org && current.kind === undefined && current.mode === undefined && !current.selected) {
-          current.kind = 'duet';
-          await save(current);
-          return { available: true, status: status(current) };
-        }
-        return { available: true };
+        // Duet stays opt-in: new setups default to New Claude chat, and device_protected warns before sending.
+        return { available: true, deviceProtected: channel.device_protected === true };
       }
       case 'connect': {
         if (!validCookie(message.session_key)) throw invalid('Claude sign-in did not return a valid session.');
@@ -453,6 +527,7 @@ function createService(storage, fetch, now) {
         state.organizations = orgs;
         state.selected = null;
         state.environment = null;
+        delete state.duetBlocked;
         if (state.kind === 'duet') { state.kind = 'claude'; state.mode = 'new_chat'; }
         await save(state);
         return status(state);
@@ -646,12 +721,19 @@ function createService(storage, fetch, now) {
     }
     var data = await detail(state, ref), id = requestId();
     if (ref.kind === 'duet') {
-      var response = await call(state, 'POST', '/v1/code/channels/' + data.id + '/messages', {
-        body: text, client_message_id: id,
-      });
+      var response;
+      try {
+        response = await call(state, 'POST', '/v1/code/channels/' + data.id + '/messages', {
+          body: text, client_message_id: id,
+        });
+      } catch (error) {
+        if (error && error.trustedDeviceBlocked) await setDuetBlocked(state.org, true);
+        throw error;
+      }
       var receipt;
       try { receipt = await response.json(); } catch (_) { throw uncertain(); }
       if (!receipt || typeof receipt.message_id !== 'string' || !/^cmsg_[A-Za-z0-9_-]{1,160}$/.test(receipt.message_id)) throw uncertain();
+      if (state.duetBlocked) await setDuetBlocked(state.org, false);
       return { text: 'Message submitted to Claude Duet.', session_id: ref.ref,
         message_id: receipt.message_id, url: ORIGIN + '/duet',
         semanticResult: messageSent('Claude Duet', ref.ref, text) };

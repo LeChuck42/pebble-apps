@@ -14,9 +14,9 @@ must support `web_sign_in` and secure storage; iOS has not been live-tested.
 2. Open Claude plugin settings and sign in with Claude.
 3. With more than one organization, pick one; that is the only step shown until you do. It can be
    changed later under **Account**.
-4. **Hold to speak** sets where hold-to-speak and "Tell Claude …" go: Claude Duet (the default
-   when your account has it), a new Claude chat (the default otherwise), or a specific Claude chat
-   or Code session (the latest 100 of each).
+4. **Hold to speak** sets where hold-to-speak and "Tell Claude …" go: a new Claude chat (the
+   default), Claude Duet (when your account has it), or a specific Claude chat or Code session
+   (the latest 100 of each).
 5. **"… start a new task …"** picks the computer or environment new Code sessions start on, or Off.
 6. Optionally, under **Edit names**, give any chat or Code session a short name to say.
 
@@ -35,10 +35,12 @@ without a named chat then go there; `duet`, `Claude Duet`, and `duet:main` targe
 conversation. This release supports Duet's main conversation, not its rooms or task threads.
 Regular chat IDs, Code IDs, and `new` keep their existing meanings.
 
-When the check succeeds and no destination has ever been chosen (no saved kind, mode or
-default), Duet becomes the default. A destination you already chose is never changed. Switching
+Duet is opt-in: new setups default to a new Claude chat, while an existing Duet selection is kept. Switching
 away disables Duet routing; changing organization switches it back to a new Claude chat. Existing regular-chat/Code defaults are preserved when switching
-to Duet and back. `agent/chats` includes `duet:main` only while Duet is selected.
+to Duet and back. `agent/chats` includes `duet:main` only while Duet is selected. When `channel.device_protected`,
+`org.settings.claude_code_trusted_devices_required` / `cowork_trusted_devices_required`, or a Code session's
+`security_tier === 'elevated'` is set (or after a non-Cloudflare 403 on a Duet send), settings warn that
+Claude requires a trusted device and this plugin cannot be added as one.
 
 The plugin reads `GET /v1/code/aibo/project?omit_timeline=true` with
 `anthropic-client-app: com.anthropic.aibo.web` to discover the main channel, then sends
