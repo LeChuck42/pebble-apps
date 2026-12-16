@@ -245,7 +245,7 @@ function keepMutationFingerprint(kind, destination, text) {
 
 function pendingKeepMutation() {
   var raw = localStorage.getItem(STORE_KEEP_PENDING_MUTATION);
-  if (raw === null) return null;
+  if (raw == null) return null;
   var parsed;
   try { parsed = JSON.parse(raw); }
   catch (error) { parsed = null; }

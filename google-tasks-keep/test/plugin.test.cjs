@@ -117,3 +117,10 @@ test('a 403 on write (Google Workspace account) is explained, not shown as a bar
   assert.strictEqual(out.error.code, 'AUTH_REQUIRED');
   assert.match(out.error.message, /HTTP 403.*Workspace.*personal Google account/);
 });
+
+test('a missing key read back as undefined (iOS) is not a pending Keep write', () => {
+  const { context, local } = load();
+  context.localStorage.getItem = (k) => (local.has(k) ? local.get(k) : undefined);
+  assert.strictEqual(context.pendingKeepMutation(), null);
+  assert.strictEqual(local.size, 0);
+});

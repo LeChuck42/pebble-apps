@@ -108,10 +108,6 @@
     async function resolveKeepMutation(outcome) {
       if (!pendingMutation || !pendingMutation.canResolve) return;
       var saved = outcome === 'saved';
-      var prompt = saved ?
-        'Confirm you checked Google Keep and the note IS present. Index will treat this request as completed and will not send it again.' :
-        'Confirm you checked Google Keep and the note IS NOT present. Index may safely send it again.';
-      if (!window.confirm(prompt)) return;
       keepWasSaved.disabled = true;
       keepWasNotSaved.disabled = true;
       var result = await send({
