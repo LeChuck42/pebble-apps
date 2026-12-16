@@ -370,3 +370,23 @@ test('"tell the new chat to …" is not a chat name', async () => {
   await f.service.action({ action: "send_to_agent", args: { message: "tell the new chat to go" } });
   assert.deepEqual(f.calls.filter(Array.isArray).at(-1).slice(0, 2), ["main", "tell the new chat to go ⌚"]);
 });
+test("an expired sign-in shows Sign in again and keeps the chat for the same account", async () => {
+  const f = fixture();
+  const configured = async () =>
+    (await f.service.source({ category: "agent", item: "configured" })).instances[0].properties.configured;
+  await f.connect();
+  await f.service.config({ type: "selectChat", id: "spanish" });
+  f.fail(Object.assign(new Error("chat"), { status: 403, operation: "chat request" }));
+  await assert.rejects(f.service.action({ action: "send_to_agent", args: { message: "hi" } }));
+  assert.equal((await f.service.config({ type: "status" })).configured, true);
+  f.fail(Object.assign(new Error("vm/wake"), { status: 401, operation: "vm/wake" }));
+  await assert.rejects(f.service.action({ action: "send_to_agent", args: { message: "hi" } }));
+  assert.deepEqual(await f.service.config({ type: "status" }), { configured: false, expired: true, selected: "spanish" });
+  assert.equal((await configured()).boolean.value, false);
+  f.calls.length = 0;
+  await assert.rejects(f.service.action({ action: "send_to_agent", args: { message: "hi" } }), /expired/);
+  assert.deepEqual(f.calls, []);
+  f.fail(null);
+  assert.equal((await f.connect()).selected, "spanish");
+  assert.equal((await configured()).boolean.value, true);
+});

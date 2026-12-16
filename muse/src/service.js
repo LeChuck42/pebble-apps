@@ -100,6 +100,11 @@ export function createService(
         "AUTH_REQUIRED",
         "Sign in to Muse in plugin settings.",
       );
+    if (value.expired)
+      throw new PluginError(
+        "AUTH_REQUIRED",
+        "Muse sign-in expired. Sign in again in plugin settings.",
+      );
     return value;
   }
   async function using(auth, fn, deadline = now() + SEND_BUDGET_MS) {
@@ -107,6 +112,13 @@ export function createService(
     try {
       await client.connect({ deadline });
       return await fn(client);
+    } catch (error) {
+      // Muse rejected the saved sign-in (not one chat's request): settings and agent/configured ask for a new one.
+      const state = load();
+      const rejected = (error?.status === 401 || error?.status === 403) && error.operation !== "chat request";
+      if (rejected && state?.auth.cookie === auth.cookie)
+        save({ ...state, expired: true });
+      throw error;
     } finally {
       client.close();
     }
@@ -155,7 +167,11 @@ export function createService(
       switch (message?.type) {
         case "status": {
           const state = load();
-          return { configured: !!state, selected: state?.selected ?? MAIN };
+          return {
+            configured: !!state && !state.expired,
+            expired: !!state?.expired,
+            selected: state?.selected ?? MAIN,
+          };
         }
         case "connect": {
           const session = message.session;
@@ -279,7 +295,8 @@ export function createService(
     if (request?.category !== "agent")
       throw new PluginError("INVALID_ARGS", "Unsupported Muse source.");
     if (request.item === "configured") {
-      const state = load();
+      const loaded = load();
+      const state = loaded?.expired ? null : loaded;
       return {
         validUntilMs: now() + 60000,
         instances: [

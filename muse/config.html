@@ -84,7 +84,11 @@ async function run(fn) {
   if (busy) return;
   busy = true;
   document.querySelectorAll('button,select').forEach(el => { el.disabled = true; });
-  try { await fn(); } catch (e) { say(e.message || 'Could not connect to Muse.'); }
+  try { await fn(); } catch (e) {
+    say(e.message || 'Could not connect to Muse.');
+    // An expired sign-in turns the page back to "Sign in to Muse".
+    render(await send({type:'status'}).catch(() => null));
+  }
   finally { busy = false; document.querySelectorAll('button,select').forEach(el => { el.disabled = false; }); render(); }
 }
 async function load() {
@@ -119,7 +123,7 @@ Pebble.addEventListener('ready', event => {
   Pebble.sendMessage('plugin', {type:'reach'}).then(r => { if (r && r.blocked) showBlocked(r.blocked); }).catch(() => {});
   run(async () => {
     const state = await send({type:'status'});
-    render(state); say('');
+    render(state); say(state.expired ? 'Muse sign-in expired. Sign in again.' : '');
     if (state.configured) await load();
   });
 });
