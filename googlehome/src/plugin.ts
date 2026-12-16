@@ -168,6 +168,8 @@ async function deviceInstances(foyer: FoyerClient) {
     if (typeof state?.locked === 'boolean') properties.locked = booleanReading(state.locked);
     if (state?.thermostatMode != null) properties.thermostat_mode = shortText(state.thermostatMode);
     if (typeof state?.setpointC === 'number') properties.setpoint = numberReading(state.setpointC, '°C');
+    if (typeof state?.setpointLowC === 'number') properties.setpoint_low = numberReading(state.setpointLowC, '°C');
+    if (typeof state?.setpointHighC === 'number') properties.setpoint_high = numberReading(state.setpointHighC, '°C');
     if (typeof state?.ambientC === 'number') properties.ambient_temperature = numberReading(state.ambientC, '°C');
     return { instanceId: device.id, properties };
   });

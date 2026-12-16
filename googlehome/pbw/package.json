@@ -1,7 +1,7 @@
 {
   "name": "googlehome",
   "author": "Core Devices",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "keywords": [
     "pebble-app"
   ],
@@ -34,6 +34,8 @@
       "CTEMP",
       "VOLUME",
       "SETPT",
+      "SETLO",
+      "SETHI",
       "MODE",
       "OP",
       "VALUE"
@@ -148,6 +150,14 @@
               "shortText"
             ],
             "setpoint": [
+              "numericValue",
+              "shortText"
+            ],
+            "setpoint_low": [
+              "numericValue",
+              "shortText"
+            ],
+            "setpoint_high": [
               "numericValue",
               "shortText"
             ],
@@ -597,7 +607,7 @@
         },
         {
           "name": "set_thermostat",
-          "description": "Set target temperature and/or mode on every matching thermostat. Supply Celsius or Fahrenheit and/or a mode.",
+          "description": "Set target temperature and/or mode on every matching thermostat. Supply Celsius or Fahrenheit and/or a mode; in heatcool, the heat and cool temperatures.",
           "parameters": {
             "type": "object",
             "properties": {
@@ -624,6 +634,22 @@
               "temperature_f": {
                 "type": "number",
                 "description": "Target setpoint in Fahrenheit."
+              },
+              "heat_c": {
+                "type": "number",
+                "description": "Heat·Cool: heat below this, in Celsius."
+              },
+              "heat_f": {
+                "type": "number",
+                "description": "Heat·Cool: heat below this, in Fahrenheit."
+              },
+              "cool_c": {
+                "type": "number",
+                "description": "Heat·Cool: cool above this, in Celsius."
+              },
+              "cool_f": {
+                "type": "number",
+                "description": "Heat·Cool: cool above this, in Fahrenheit."
               },
               "mode": {
                 "type": "string",

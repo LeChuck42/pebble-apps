@@ -6,7 +6,7 @@
 #define MAX_DEVICES 48
 
 enum { CMD_HELLO = 1, CMD_DEVICE = 2, CMD_ACT = 3, CMD_TOAST = 4 };
-enum { OP_POWER = 1, OP_BRIGHT, OP_CTEMP, OP_VOLUME, OP_SETPT, OP_MODE, OP_LOCK, OP_FAV, OP_SCENE };
+enum { OP_POWER = 1, OP_BRIGHT, OP_CTEMP, OP_VOLUME, OP_SETPT, OP_MODE, OP_LOCK, OP_FAV, OP_SCENE, OP_SETLO, OP_SETHI };
 enum { KIND_GENERIC, KIND_LIGHT, KIND_OUTLET, KIND_SWITCH, KIND_THERMOSTAT, KIND_LOCK, KIND_SPEAKER, KIND_TV, KIND_FAN };
 enum {
   FLAG_ON = 1, FLAG_ONLINE = 2, FLAG_FAV = 4, FLAG_CAN_POWER = 8, FLAG_CAN_BRIGHT = 16,
@@ -27,6 +27,7 @@ typedef struct {
   uint8_t volume;
   uint16_t ctemp;
   int16_t setpt;  // tenths of a degree, in the unit FLAG_FAHRENHEIT says
+  int16_t setlo, sethi;  // Heat·Cool range, same unit
 } Device;
 
 // main.c

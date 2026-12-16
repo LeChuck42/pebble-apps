@@ -177,19 +177,28 @@ export class FoyerClient {
     partnerDeviceId: string,
     setpointC: number | null,
     mode: string | null,
+    lowC: number | null = null,
+    highC: number | null = null,
   ): Promise<codec.DeviceState> {
     // Nest requires `mode` with the setpoint, and the value must be in the device's DISPLAY unit.
     const states = await this.getTraits([deviceId]);
     const current = states.find((s) => s.id === deviceId) ?? null;
     const unit = current?.temperatureUnit ?? 'F';
-    const effectiveMode = mode ?? current?.thermostatMode ?? 'heat';
-    let setpointDisplay: number | null = null;
-    if (setpointC != null) {
-      setpointDisplay = unit.toUpperCase() === 'F' ? Math.round(setpointC * 9 / 5 + 32) : Math.round(setpointC * 2) / 2;
+    const display = (c: number) => (unit.toUpperCase() === 'F' ? Math.round(c * 9 / 5 + 32) : Math.round(c * 2) / 2);
+    let range: { low: number; high: number } | null = null;
+    if (lowC != null || highC != null) {
+      // The range is set as a pair: the side not given keeps its current value.
+      const low = lowC ?? current?.setpointLowC ?? null;
+      const high = highC ?? current?.setpointHighC ?? null;
+      if (low == null || high == null) throw new Error('Set both the heat and the cool temperature.');
+      range = { low: display(low), high: display(high) };
     }
+    const effectiveMode = mode ?? (range ? 'heatcool' : current?.thermostatMode ?? 'heat');
     return this.update(
       deviceId,
-      codec.buildThermostatSetpoint(deviceId, agentId, partnerDeviceId, setpointDisplay, effectiveMode),
+      codec.buildThermostatSetpoint(
+        deviceId, agentId, partnerDeviceId, setpointC == null ? null : display(setpointC), effectiveMode, range,
+      ),
     );
   }
 
@@ -254,6 +263,8 @@ export class FoyerClient {
       thermostatMode: null,
       setpointC: null,
       setpointF: null,
+      setpointLowC: null,
+      setpointHighC: null,
       ambientC: null,
       temperatureUnit: null,
     };

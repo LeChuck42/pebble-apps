@@ -174,12 +174,17 @@ export const TOOLS: ToolDef[] = [
     name: 'set_thermostat',
     description:
       'Set a thermostat\'s target temperature and/or mode. Provide temperature_c OR temperature_f, ' +
-      'and/or mode (heat/cool/eco/off). Scope with name/room/type, e.g. name="Hallway" ' +
+      'and/or mode (heat/cool/heatcool/eco/off). In heatcool, set the range with heat_c/heat_f (heat ' +
+      'below) and cool_c/cool_f (cool above). Scope with name/room/type, e.g. name="Hallway" ' +
       'temperature_f=70 mode="heat".',
     properties: selectorProps(
       ['temperature_c', { type: 'number', description: 'Target setpoint in Celsius.' }],
       ['temperature_f', { type: 'number', description: 'Target setpoint in Fahrenheit (converted to C).' }],
-      ['mode', { type: 'string', description: 'Thermostat mode: heat, cool, eco, or off.' }],
+      ['heat_c', { type: 'number', description: 'Heat·Cool: heat below this, in Celsius.' }],
+      ['heat_f', { type: 'number', description: 'Heat·Cool: heat below this, in Fahrenheit.' }],
+      ['cool_c', { type: 'number', description: 'Heat·Cool: cool above this, in Celsius.' }],
+      ['cool_f', { type: 'number', description: 'Heat·Cool: cool above this, in Fahrenheit.' }],
+      ['mode', { type: 'string', description: 'Thermostat mode: heat, cool, heatcool, eco, or off.' }],
     ),
     required: [],
   },
@@ -463,6 +468,8 @@ function stateToJson(s: codec.DeviceState): Record<string, unknown> {
     jammed: s.jammed,
     thermostat_mode: s.thermostatMode,
     setpoint_c: s.setpointC,
+    heat_c: s.setpointLowC,
+    cool_c: s.setpointHighC,
     ambient_c: s.ambientC,
   };
 }
@@ -543,10 +550,10 @@ function optDouble(args: Args, key: string): number | null {
   }
   return null;
 }
-function thermostatSetpointC(args: Args): number | null {
-  const c = optDouble(args, 'temperature_c');
+function thermostatSetpointC(args: Args, name = 'temperature'): number | null {
+  const c = optDouble(args, `${name}_c`);
   if (c != null) return c;
-  const f = optDouble(args, 'temperature_f');
+  const f = optDouble(args, `${name}_f`);
   if (f != null) return ((f - 32) * 5) / 9;
   return null;
 }
@@ -661,12 +668,14 @@ export async function callServerTool(
     }
     case 'set_thermostat': {
       const setpointC = thermostatSetpointC(args);
+      const heatC = thermostatSetpointC(args, 'heat');
+      const coolC = thermostatSetpointC(args, 'cool');
       const mode = optString(args, 'mode');
-      if (setpointC == null && mode == null) {
-        throw new Error('set_thermostat needs at least one of temperature_c, temperature_f, or mode.');
+      if (setpointC == null && heatC == null && coolC == null && mode == null) {
+        throw new Error('set_thermostat needs at least one of temperature_c/_f, heat_c/_f, cool_c/_f, or mode.');
       }
       return applyControl(foyer, args, 'thermostat', 'thermostat', (d) =>
-        foyer.setThermostat(d.id, agent(d), partner(d), setpointC, mode),
+        foyer.setThermostat(d.id, agent(d), partner(d), setpointC, mode, heatC, coolC),
       );
     }
     case 'media_control': {

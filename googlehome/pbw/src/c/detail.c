@@ -1,22 +1,22 @@
 // Google Home watchapp: one device. A header with its badge, name and state, then a row per
 // control its capabilities allow, and Favorite. Level rows (brightness, warmth, volume, target
-// temperature) open a level window: UP/DOWN change it, and it is sent 700 ms after the last press
+// temperature, or in Heat·Cool the heat and cool temperatures) open a level window: UP/DOWN change it, and it is sent 700 ms after the last press
 // (or on SELECT / BACK), so a run of presses is one Google request. On touch watches a drag
 // changes it and a tap sends it. Unlocking takes two presses (or taps) within 3 s.
 #include "googlehome.h"
 
-enum { ROW_POWER, ROW_BRIGHT, ROW_CTEMP, ROW_VOLUME, ROW_SETPT, ROW_MODE, ROW_LOCK, ROW_FAV };
+enum { ROW_POWER, ROW_BRIGHT, ROW_CTEMP, ROW_VOLUME, ROW_SETPT, ROW_SETLO, ROW_SETHI, ROW_MODE, ROW_LOCK, ROW_FAV, ROW_COUNT };
 
 static Window *s_window;
 static MenuLayer *s_menu;
 static bool s_shown;  // between appear and unload
 static int s_index;  // row of the device shown; follows s_key when the list changes
 static int s_key;
-static int s_rows[8], s_row_count;
+static int s_rows[ROW_COUNT], s_row_count;
 // Unlocking takes a second press within 3 s, so a stray press or tap can't open a door.
 static AppTimer *s_unlock_timer;
 static int s_unlock_key;
-static char s_value[8][24];
+static char s_value[ROW_COUNT][24];
 
 // --- debounced send ---------------------------------------------------------------------------
 
@@ -57,7 +57,9 @@ static Device *dev(void) { return &g_devices[s_index]; }
 
 static void level_text(char *buf, size_t size, int op, int value) {
   switch (op) {
-    case OP_SETPT: format_degrees(buf, size, value, dev()->flags & FLAG_FAHRENHEIT); break;
+    case OP_SETPT:
+    case OP_SETLO:
+    case OP_SETHI: format_degrees(buf, size, value, dev()->flags & FLAG_FAHRENHEIT); break;
     case OP_CTEMP: snprintf(buf, size, "%dK", value); break;
     default: snprintf(buf, size, "%d%%", value); break;
   }
@@ -68,6 +70,8 @@ static const char *level_title(int op) {
     case OP_BRIGHT: return "Brightness";
     case OP_CTEMP: return "Warmth";
     case OP_VOLUME: return "Volume";
+    case OP_SETLO: return "Heat to";
+    case OP_SETHI: return "Cool to";
     default: return "Target";
   }
 }
@@ -131,6 +135,8 @@ static void apply_level(void) {
     case OP_CTEMP: d->ctemp = s_level_value; break;
     case OP_VOLUME: d->volume = s_level_value; break;
     case OP_SETPT: d->setpt = s_level_value; break;
+    case OP_SETLO: d->setlo = s_level_value; break;
+    case OP_SETHI: d->sethi = s_level_value; break;
   }
   schedule_send(s_key, s_level_op, s_level_value);
   layer_mark_dirty(s_level_layer);
@@ -216,7 +222,8 @@ static void level_init(int op) {
       s_level_min = f ? 500 : 100;
       s_level_max = f ? 900 : 320;
       s_level_step = f ? 10 : 5;
-      s_level_value = d->setpt ? d->setpt : (f ? 700 : 210);
+      s_level_value = op == OP_SETLO ? d->setlo : op == OP_SETHI ? d->sethi : d->setpt;
+      if (!s_level_value) s_level_value = op == OP_SETLO ? (f ? 680 : 200) : op == OP_SETHI ? (f ? 760 : 240) : (f ? 700 : 210);
       break;
   }
   // Snap onto the step grid so the first press lands on a round value.
@@ -253,11 +260,25 @@ static void rebuild_rows(void) {
   if (f & FLAG_CAN_CTEMP) s_rows[s_row_count++] = ROW_CTEMP;
   if (f & FLAG_CAN_VOLUME) s_rows[s_row_count++] = ROW_VOLUME;
   if (f & FLAG_CAN_THERMO) {
-    s_rows[s_row_count++] = ROW_SETPT;
+    if (dev()->mode == MODE_AUTO) {
+      s_rows[s_row_count++] = ROW_SETLO;
+      s_rows[s_row_count++] = ROW_SETHI;
+    } else {
+      s_rows[s_row_count++] = ROW_SETPT;
+    }
     s_rows[s_row_count++] = ROW_MODE;
   }
   if (f & FLAG_CAN_LOCK) s_rows[s_row_count++] = ROW_LOCK;
   s_rows[s_row_count++] = ROW_FAV;
+}
+
+// The row count changes with the mode: keep the cursor on the same control.
+static void select_row(int row) {
+  int i = s_row_count - 1;
+  while (i > 0 && s_rows[i] != row) i--;
+  if (menu_layer_get_selected_index(s_menu).row != i) {
+    menu_layer_set_selected_index(s_menu, (MenuIndex) { 0, i }, MenuRowAlignNone, false);
+  }
 }
 
 static uint16_t num_rows(MenuLayer *m, uint16_t section, void *ctx) {
@@ -312,6 +333,8 @@ static void draw_row(GContext *ctx, const Layer *cell, MenuIndex *index, void *d
     case ROW_CTEMP: title = "Warmth"; level_text(v, 24, OP_CTEMP, d->ctemp); break;
     case ROW_VOLUME: title = "Volume"; level_text(v, 24, OP_VOLUME, d->volume); break;
     case ROW_SETPT: title = "Target"; level_text(v, 24, OP_SETPT, d->setpt); break;
+    case ROW_SETLO: title = "Heat to"; level_text(v, 24, OP_SETLO, d->setlo); break;
+    case ROW_SETHI: title = "Cool to"; level_text(v, 24, OP_SETHI, d->sethi); break;
     case ROW_MODE: title = "Mode"; strcpy(v, d->mode ? mode_label(d->mode) : "–"); break;
     case ROW_LOCK: title = d->flags & FLAG_LOCKED ? "Locked" : "Lock now";
       strcpy(v, !(d->flags & FLAG_LOCKED) ? "Unlocked" : unlock_armed() ? "Press again to unlock" : "Press twice to unlock");
@@ -339,7 +362,10 @@ static void mode_chosen(ActionMenu *menu, const ActionMenuItem *item, void *ctx)
   int mode = (int)action_menu_item_get_action_data(item);
   g_devices[index].mode = mode;
   send_action(s_key, OP_MODE, mode);
-  if (s_shown) menu_layer_reload_data(s_menu);
+  if (!s_shown) return;
+  rebuild_rows();
+  menu_layer_reload_data(s_menu);
+  select_row(ROW_MODE);
 }
 
 static void mode_menu_closed(ActionMenu *menu, const ActionMenuItem *item, void *ctx) {
@@ -374,6 +400,8 @@ static void select_click(MenuLayer *m, MenuIndex *index, void *ctx) {
     case ROW_CTEMP: level_push(OP_CTEMP); return;
     case ROW_VOLUME: level_push(OP_VOLUME); return;
     case ROW_SETPT: level_push(OP_SETPT); return;
+    case ROW_SETLO: level_push(OP_SETLO); return;
+    case ROW_SETHI: level_push(OP_SETHI); return;
     case ROW_MODE: mode_menu_open(); return;
     case ROW_LOCK:
       if (d->flags & FLAG_LOCKED) {
@@ -412,8 +440,10 @@ void detail_reload(void) {
     window_stack_remove(s_window, false);
     return;
   }
+  int selected = s_rows[menu_layer_get_selected_index(s_menu).row];
   rebuild_rows();
   menu_layer_reload_data(s_menu);
+  select_row(selected);
   if (s_level_layer) {
     // The phone's word wins (a refused change, another unit) unless a press is still to be sent.
 #ifdef PBL_TOUCH

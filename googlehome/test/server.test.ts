@@ -38,6 +38,8 @@ function state(id: string): DeviceState {
     thermostatMode: null,
     setpointC: null,
     setpointF: null,
+    setpointLowC: null,
+    setpointHighC: null,
     ambientC: null,
     temperatureUnit: null,
   };
