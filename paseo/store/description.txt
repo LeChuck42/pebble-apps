@@ -1,0 +1,9 @@
+Start a coding job on your computer by speaking to Pebble Index.
+
+Try “Start a coding job in Website to fix the login form.” Index looks up your Paseo workspaces and starts a fresh agent. When names tie, the most recently active match wins. Check the destination in the receipt, then open Paseo to review the work.
+
+To get started, run Paseo on your computer with a coding agent signed in and a workspace open. Copy the pairing link from Relay, paste it into the plugin settings in the Pebble Android app, and tap Pair. Keep the link private and your computer online.
+
+Enable Paseo actions in Index, or assign Paseo to Double click & hold for a dedicated shortcut. You can browse workspaces and set defaults in the plugin settings.
+
+Index can share workspace names, IDs, status and activity with its model to choose a destination. The dedicated shortcut matches locally. Both connect to Paseo through its encrypted relay. Agents can edit files and run commands. Access starts at Auto where supported. You can switch to Provider default in Options.

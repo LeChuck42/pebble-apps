@@ -28,6 +28,7 @@ them first:
 | Plugin | Build | Test |
 |---|---|---|
 | `apple-notes`, `chatgpt`, `googlehome` | `npm ci && npm run build` | `npm test` |
+| `paseo` | `npm ci && npm run build` (SDK project at the root) | `npm test` |
 | `muse` | `npm ci && npm run build` (SDK project at the root) | `npm test` |
 | `location-sharing` | `npm ci --prefix ../chat/imessage && npm ci && node scripts/build-plugin.mjs` | `node --test plugin.test.cjs test/*.test.cjs` |
 | `chat` | `npm ci --prefix imessage && node scripts/build-plugin.mjs` | `node --test *.test.cjs` |
@@ -60,6 +61,7 @@ Each plugin has `src/icon.svg`: one 1.6px line on a 24×24 grid, round caps, no 
 | `notion` | Notion |
 | `nyc-subway` | NYC Subway (watchapp) |
 | `obsidian` | Obsidian/Markdown Notes |
+| `paseo` | Paseo |
 | `plugin-test` | Dashboard (Plugin Demo) (watchapp) |
 | `remember-the-milk` | Remember The Milk |
 | `roam` | Roam Research |

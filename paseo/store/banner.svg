@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="320" viewBox="0 0 720 320">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="1.2" fill="#36534b"/>
+    </pattern>
+  </defs>
+  <rect width="720" height="320" fill="#102522"/>
+  <path fill="url(#grid)" d="M360 0h360v320H360z"/>
+  <g font-family="Helvetica Neue,Arial,sans-serif">
+    <text x="44" y="146" font-size="82" font-weight="bold" letter-spacing="-3" fill="#f4fff7">Paseo</text>
+    <text x="48" y="196" font-size="28" fill="#92f7bf">Start coding jobs</text>
+    <text x="48" y="231" font-size="28" fill="#92f7bf">by voice with Index.</text>
+  </g>
+  <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path stroke="#92f7bf" stroke-width="8" d="M424 225C486 225 464 150 518 150S551 91 605 91"/>
+    <circle cx="408" cy="225" r="52" fill="#92f7bf"/>
+    <path stroke="#102522" stroke-width="7" d="M380 220v10m14-21v32m14-45v58m14-41v24m14-18v12"/>
+    <rect x="572" y="45" width="108" height="92" rx="18" fill="#f4fff7"/>
+    <path stroke="#102522" stroke-width="8" d="M596 74l17 17-17 17m30 0h26"/>
+  </g>
+</svg>

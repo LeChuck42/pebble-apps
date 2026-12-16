@@ -1,0 +1,184 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Paseo</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font: 16px -apple-system, system-ui, sans-serif; margin: 0; padding: 20px; }
+    h1 { font-size: 24px; margin: 0 0 8px; }
+    p { line-height: 1.45; }
+    label { display: block; font-size: 14px; font-weight: 650; margin: 20px 0 6px; }
+    input, select {
+      box-sizing: border-box; width: 100%; padding: 11px 12px; font-size: 15px;
+      border: 1px solid rgba(128,128,128,.45); border-radius: 8px;
+      background: transparent; color: inherit;
+    }
+    .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
+    button { padding: 11px 16px; border: 0; border-radius: 8px; font-size: 15px; background: #4772fa; color: white; }
+    button.secondary { background: rgba(128,128,128,.2); color: inherit; }
+    button:disabled { opacity: .55; }
+    #status { margin-top: 16px; padding: 11px 12px; border-radius: 8px; background: rgba(128,128,128,.15); font-size: 14px; line-height: 1.4; }
+    .hint { opacity: .72; font-size: 13px; }
+    #status { overflow-wrap: anywhere; }
+
+    h2 { font-size: 19px; margin: 0; }
+    .bar, .row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .bar { margin: 20px 0 10px; }
+    .row { border-bottom: 1px solid #8883; padding: 11px 0; }
+    .row div { min-width:0; overflow-wrap:anywhere; font-size:15px; font-weight:550; }
+    .row small { display:block; font-size:12px; opacity:.75; margin-top:3px; font-weight:400; }
+    #directory button { font-size:13px; padding:8px 10px; flex-shrink:0; }
+    #groups summary { font-size:14px; font-weight:650; cursor:pointer; padding:14px 0 6px; }
+    #groups summary::marker { color:#658bff; }
+    #groups details { margin-top:4px; }
+    #directory .hint { margin:8px 0; }
+    #paired .buttons { margin-top:10px; }
+    #paired button { padding:10px; font-size:14px; }
+    #connection { margin:14px 0; }
+  </style>
+</head>
+<body>
+  <h1>Paseo</h1>
+  <details id="connection" open><summary>Connection &amp; defaults</summary>
+  <p>On your computer, open Paseo’s Relay screen and copy the pairing link. Keep it private.</p>
+  <label for="link">Pairing link or code</label>
+  <input type="password" id="link" autocomplete="off" placeholder="https://app.paseo.sh/#offer=…">
+  <p class="hint">Say “Start a coding job to fix the login form.” Each job opens a new agent.</p>
+  <details id="options">
+    <summary>Options</summary>
+    <label for="password">Daemon password (if set)</label>
+    <input type="password" id="password" autocomplete="off">
+    <label for="workspaceId">When no workspace is named</label>
+    <select id="workspaceId"><option value="">Most recently active workspace</option></select>
+    <p class="hint">Use the newest agent’s provider, model and reasoning level. Access is set below.</p>
+    <label for="provider">Fallback agent for empty workspaces</label>
+    <input id="provider" autocapitalize="none" spellcheck="false" placeholder="claude">
+  </details>
+  <div class="buttons">
+    <button id="save" disabled>Pair</button>
+    <button id="disconnect" hidden class="secondary">Disconnect</button>
+  </div>
+  </details>
+  <div id="status" role="status">Loading…</div>
+  <div id="paired" hidden>
+    <div class="bar">
+      <strong>Default access</strong>
+      <button id="access" data-auto="true">Auto</button>
+    </div>
+    <p class="hint">Tap to switch between Auto and the provider default. Auto can still ask for approval. Unsupported agents use their provider default.</p>
+    <label for="phrase">Try direct routing</label>
+    <p class="hint">This preview uses local matching. The Index agent can also use the meaning of your request.</p>
+    <input id="phrase" placeholder="Start a coding job to…">
+    <div class="buttons">
+    <button id="preview">Preview destination</button>
+    <button id="test" class="secondary">Start test job</button>
+    </div>
+    <section id="directory">
+      <div class="bar"><h2 id="count">Workspaces</h2><button class="secondary" id="refresh">Refresh</button></div>
+      <input type="search" id="filter" aria-label="Filter workspaces" placeholder="Search projects or workspaces">
+      <p class="hint">For shared projects, choose a default for jobs that name only the project. Tap Default to clear it. Recent activity breaks ties.</p>
+      <div id="groups"></div>
+    </section>
+  </div>
+  <script>
+    const el = id => document.getElementById(id);
+    let items = [], defaults = {};
+    function render() {
+      const query = el('filter').value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+      const visible = items.filter(w => w.label.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '').includes(query));
+      el('count').textContent = 'Workspaces · ' + visible.length;
+      const root = el('groups');
+      const expanded = new Set(Array.from(root.querySelectorAll('details[open]'), d => d.dataset.group));
+      root.replaceChildren();
+      if (!visible.length) root.textContent = query ? 'No matches' : 'No workspaces available';
+      for (const group of new Set(visible.map(w => w.group))) {
+        const rows = visible.filter(w => w.group === group);
+        const section = document.createElement('details');
+        section.dataset.group = group;
+        section.open = !!query || group !== 'Done' || expanded.has(group);
+        const heading = document.createElement('summary');
+        heading.textContent = group + ' · ' + rows.length;
+        section.append(heading);
+        for (const w of rows) {
+          const row = document.createElement('div');
+          row.className = 'row';
+          const name = document.createElement('div');
+          name.textContent = w.name;
+          const detail = document.createElement('small');
+          detail.textContent = [w.project, w.group === 'Pinned' && w.status, w.siblings > 1 && w.siblings + ' workspaces'].filter(Boolean).join(' · ');
+          name.append(detail);
+          row.append(name);
+          if (w.siblings > 1 || defaults[w.projectId] === w.id) {
+            const button = document.createElement('button');
+            const selected = defaults[w.projectId] === w.id;
+            button.textContent = selected ? 'Default' : 'Set default';
+            button.className = selected ? '' : 'secondary';
+            button.setAttribute('aria-pressed', String(selected));
+            button.onclick = () => run('default', { projectId: w.projectId, id: w.id, clear: selected });
+            row.append(button);
+          }
+          section.append(row);
+        }
+        root.append(section);
+      }
+    }
+    el('filter').oninput = render;
+    el('refresh').onclick = () => run('status');
+    el('access').onclick = () => run('access', {
+      access: el('access').dataset.auto === 'true' ? 'provider' : 'auto',
+    });
+    async function run(type, extra = {}) {
+      const message = { type, phrase: el("phrase").value, ...extra };
+      if (type === 'save') {
+        for (const id of ['link', 'password', 'workspaceId', 'provider']) message[id] = el(id).value;
+      }
+      document.querySelectorAll('button').forEach(b => b.disabled = true);
+      el('status').textContent = type === 'test' ? 'Starting test…' : 'Checking Paseo…';
+      try {
+        const result = await Pebble.sendMessage('plugin', message);
+        if (result.access) {
+          const auto = result.access === 'auto';
+          el('access').textContent = auto ? 'Auto' : 'Provider default';
+          el('access').dataset.auto = String(auto);
+          el('access').className = auto ? '' : 'secondary';
+        }
+        if (result.error || result.text) {
+          el('status').textContent = result.error || result.text;
+          if (result.error?.includes('Options')) el('options').open = true;
+          return;
+        }
+        const paired = result.paired;
+        items = result.choices || [];
+        defaults = result.projectDefaults || {};
+        render();
+        el('connection').open = !paired;
+        el('link').value = '';
+        el('link').placeholder = paired ? 'Paired • paste to replace' : 'https://app.paseo.sh/#offer=…';
+        el('password').placeholder = result.hasPassword ? 'Saved' : 'Optional';
+        el('provider').value = result.provider;
+        const select = el('workspaceId');
+        select.length = 1;
+        for (const item of result.choices || []) select.add(new Option(item.label, item.id));
+        if (result.workspaceId && !Array.from(select.options).some(o => o.value === result.workspaceId)) {
+          select.add(new Option('Saved workspace unavailable', result.workspaceId));
+        }
+        select.value = result.workspaceId;
+        el('disconnect').hidden = el('paired').hidden = !paired;
+        el('save').textContent = paired ? 'Save & check' : 'Pair';
+        el('status').textContent = paired ? 'Paired with ' + (result.hostname || 'Paseo') + (result.offline ? ' · Offline' : '') : 'Ready to pair';
+      } catch {
+        el('status').textContent = type === 'test' ? 'Check Paseo before retrying.' : 'Could not reach the plugin. Reopen settings.';
+      } finally {
+        el('password').value = '';
+        document.querySelectorAll('button').forEach(b => b.disabled = false);
+      }
+    }
+    for (const id of ['save', 'disconnect', 'test', 'preview']) el(id).onclick = () => run(id);
+    Pebble.addEventListener('ready', event => {
+      if (event.target === 'plugin') run('status');
+    });
+  </script>
+</body>
+</html>
