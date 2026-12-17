@@ -403,17 +403,7 @@ PopupWindow *popup_window_create(void) {
     return NULL;
   }
 
-  // zero some values
-  popup_window->countdown_timer = NULL;
-  popup_window->action_visible = false;
-#ifndef PBL_PLATFORM_APLITE
-  popup_window->draw_sequence = NULL;
-  popup_window->draw_frame = NULL;
-  popup_window->frame_count = 0;
-  popup_window->frame_index = 0;
-#else
-  popup_window->image = NULL;
-#endif
+  *popup_window = (PopupWindow) {0};
   return popup_window;
 }
 
@@ -475,7 +465,8 @@ void popup_window_pop(PopupWindow *popup_window, bool animated) {
  */
 
 bool popup_window_get_topmost_window(PopupWindow *popup_window) {
-  return window_stack_get_top_window() == popup_window->window;
+  // a popup with no window (not pushed yet, or unloaded) would match the empty stack on exit
+  return popup_window->window && window_stack_get_top_window() == popup_window->window;
 }
 
 
