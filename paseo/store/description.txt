@@ -1,4 +1,6 @@
-Start a coding job on your computer by speaking to Pebble Index.
+Start a coding job or continue a Paseo chat by speaking to Pebble Index.
+
+Say “Message the checkout chat. Does the fix cover guest orders?” to continue a conversation. The plugin checks that the chat is still active and sends only your question.
 
 Try “Start a coding job in Website to fix the login form.” Index looks up your Paseo workspaces and starts a fresh agent. When names tie, the most recently active match wins. Check the destination in the receipt, then open Paseo to review the work.
 
@@ -6,4 +8,4 @@ To get started, run Paseo on your computer with a coding agent signed in and a w
 
 Enable Paseo actions in Index, or assign Paseo to Double click & hold for a dedicated shortcut. You can browse workspaces and set defaults in the plugin settings.
 
-Index can share workspace names, IDs, status and activity with its model to choose a destination. The dedicated shortcut matches locally. Both connect to Paseo through its encrypted relay. Agents can edit files and run commands. Access starts at Auto where supported. You can switch to Provider default in Options.
+Index can share chat titles, workspace names, IDs, status and activity with its model to choose a destination. The dedicated shortcut matches locally. Both connect to Paseo through its encrypted relay. Agents can edit files and run commands. Access starts at Auto where supported. You can switch to Provider default in Options.

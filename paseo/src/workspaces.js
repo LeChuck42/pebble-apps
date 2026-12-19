@@ -176,11 +176,11 @@ export function choose(entries, task, hint, config, namedOnly = false) {
   return mostRecent(entries);
 }
 
-async function* pages(config, type, fields) {
+export async function* pages(config, type, fields, limit = 50) {
   let cursor;
   do {
     const result = await session(config, {
-      type, requestId: randomId(), page: { limit: 50, cursor }, ...fields,
+      type, requestId: randomId(), page: { limit, cursor }, ...fields,
     });
     if (!Array.isArray(result.entries)) throw Error('Directory unavailable');
     yield result.entries;
@@ -193,7 +193,7 @@ export const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(1
 export async function workspaces(config) {
   const all = [];
   for await (const entries of pages(config, 'fetch_workspaces_request')) {
-    all.push(...entries.filter(w => !w.background && !w.internal && !w.archivingAt));
+    all.push(...entries.filter(w => !w.archivedAt && !w.background && !w.internal && !w.archivingAt));
   }
   return [...new Map(all.map(w => [w.id, w])).values()];
 }

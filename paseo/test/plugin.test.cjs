@@ -43,6 +43,11 @@ async function fixture() {
             return reply({ type: 'fetch_agents_response', payload: { requestId, entries } });
           }
           if (options.drop) return this.close();
+          if (type === 'send_agent_message_request') {
+            return reply({ type: 'send_agent_message_response', payload: {
+              requestId, agentId: frame.message.agentId, accepted: true, ...options.receipt,
+            } });
+          }
           await reply({ type: 'rpc_error', payload: { requestId: 'other', error: 'unrelated' } });
           return reply({ type: 'agent.create.response', payload: { requestId, agent: { title: 'Login bug' } } });
         } },
@@ -287,4 +292,66 @@ test('Index receives only routing data, selects a live ID across languages, and 
     assert.equal((await call('create_paseo_task', { task, workspace_id })).code, 'INVALID_ARGS');
   }
   assert.equal(frames.filter(f => f.message?.type === 'agent.create.request').length, 1);
+});
+
+async function chatFixture() {
+  const f = await fixture();
+  f.call = (action, args) => new Promise(resolve => f.handlers.action(
+    { action, args }, { ok: resolve, error: (code, error) => resolve({ code, error }) }));
+  const base = { title: 'Design eInk dashboard', workspaceId: 'w1', updatedAt: '2026-12-19', cwd: '/private', prompt: 'private' };
+  f.options.agents = [
+    { ...base, id: 'old', updatedAt: '2026-11-10' },
+    { ...base, id: 'new' },
+    { ...base, id: 'other', title: 'Dashboard chat', updatedAt: '2026-12-20' },
+    { ...base, id: 'archived', archivedAt: '2026-12-20' },
+    { ...base, id: 'background', background: true },
+    { ...base, id: 'missing', workspaceId: 'gone' },
+    { ...base, id: 'untitled', title: null },
+  ];
+  await f.config({ type: 'save', link: f.link });
+  return f;
+}
+
+test('named chat lookup ranks reordered titles by activity and queues only the body on the exact ID', async () => {
+  const { call, options, frames } = await chatFixture();
+  const all = await call('list_paseo_chats');
+  assert.deepEqual(JSON.parse(all.text).chats.map(c => c.chat_id), ['chat:other', 'chat:new', 'chat:old']);
+  assert.doesNotMatch(all.text, /private|srv_test/);
+  const result = await call('list_paseo_chats', { query: 'dashboard eInk' });
+  assert.equal(JSON.parse(result.semanticResult).type, 'SUPPORTING_DATA');
+  assert.deepEqual(JSON.parse(result.text).chats.map(c => c.chat_id), ['chat:new', 'chat:old']);
+  options.receipt = { deliveryStatus: 'queued' };
+  const message = 'How will the antennas perform inside the aluminum enclosure?';
+  const reply = await call('send_paseo_message', { chat_id: 'chat:old', message });
+  assert.match(reply.text, /Queued for Design eInk dashboard/);
+  const sent = frames.at(-1).message;
+  assert.equal(sent.type, 'send_agent_message_request');
+  assert.equal(sent.agentId, 'old');
+  assert.equal(sent.text, message);
+  assert.ok(sent.messageId);
+  assert.equal(sent.activeTurnBehavior, 'queue');
+  assert.ok(!frames.some(f => f.message?.type === 'agent.create.request'));
+});
+
+test('missing, archived and stale chat selections never become new jobs', async () => {
+  const { call, act, options, frames } = await chatFixture();
+  options.agents[1].archivedAt = '2026-12-20';
+  for (const chat_id of [undefined, '', 'w1', 'chat:new', 'chat:background', 'chat:unknown']) {
+    assert.equal((await call('send_paseo_message', { chat_id, message: 'Hi' })).code, 'INVALID_ARGS');
+  }
+  assert.equal((await act('Hi', 'chat:new')).code, 'INVALID_ARGS');
+  assert.equal((await act('Send a message to the unrelated chat. Hi')).code, 'INVALID_ARGS');
+  assert.ok(!frames.some(f => ['agent.create.request', 'send_agent_message_request'].includes(f.message?.type)));
+});
+
+test('direct button recognizes a named chat and never retries an uncertain send', async () => {
+  const { act, options, frames } = await chatFixture();
+  const request = 'Send a message to the Paseo Dashboard eInk chat. What about the enclosure?';
+  assert.match((await act(request)).text, /Sent to Design eInk dashboard/);
+  assert.equal(frames.at(-1).message.agentId, 'new');
+  assert.equal(frames.at(-1).message.text, 'What about the enclosure?');
+  options.drop = true;
+  assert.match((await act(request)).error, /Check the chat before retrying/);
+  assert.equal(frames.filter(f => f.message?.type === 'send_agent_message_request').length, 2);
+  assert.ok(!frames.some(f => f.message?.type === 'agent.create.request'));
 });

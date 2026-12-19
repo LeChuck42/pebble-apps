@@ -23,7 +23,7 @@ export function session(config, request) {
       if (done) return;
       done = true;
       socket?.close();
-      if (error) reject({ code: error, sent: sent && request?.type === 'agent.create.request' });
+      if (error) reject({ code: error, sent: sent && request?.type === 'agent.create.request', messageSent: sent && request?.type === 'send_agent_message_request' });
       else resolve(result);
     }
     function fail() { finish('CONNECTION'); }
@@ -43,7 +43,7 @@ export function session(config, request) {
         sent = true;
         channel.send(JSON.stringify({ type: 'session', message: request })).catch(fail);
       } else if (sent && payload?.requestId === request.requestId &&
-          ['rpc_error', 'agent.create.response', 'fetch_workspaces_response', 'fetch_agents_response'].includes(type)) {
+          ['rpc_error', 'send_agent_message_response', 'agent.create.response', 'fetch_workspaces_response', 'fetch_agents_response'].includes(type)) {
         finish(null, payload);
       }
     }

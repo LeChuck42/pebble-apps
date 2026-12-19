@@ -2,6 +2,14 @@
 
 In Paseo on your computer, open Relay and copy the pairing link. In the Pebble Android app, open the Paseo plugin’s settings, paste the link or the code after `#offer=`, then tap **Pair**. If you set a daemon password, enter it under **Options** first.
 
+## Continue a chat
+
+Enable the Paseo actions in Index. Try “Send a message to the Website checkout chat. Does the fix cover guest orders?” Only the question goes to the existing agent. Read its reply in Paseo. A busy agent can queue the message.
+
+Index calls `list_paseo_chats` and selects an exact `chat_id` for `send_paseo_message`. The lookup includes named, non-archived foreground chats in active workspaces. Index can receive chat titles, IDs, project and workspace names, and activity timestamps. A strong name match narrows the list. Otherwise Index can see the full active directory to handle transcription differences. The lookup excludes conversation text and file paths.
+
+The plugin checks the selected ID again before sending. A stale ID stops delivery. If the connection drops, check the chat before trying again.
+
 ## Start a job
 
 Enable Paseo actions in Index. Try “Start a coding job to fix the login form.” The Index agent chooses the tool. “Start a new job” and “create a new task” with a project or coding request are also cues. Other plugins can claim generic phrases.
@@ -12,7 +20,7 @@ Index uses the spoken name and meaning of the request to select a workspace, fav
 
 ## Direct routing
 
-For a dedicated shortcut, open Index settings, select **Double click & hold**, expand **Other agents**, and choose **Paseo**. If you updated the plugin and Paseo is missing, restart the Pebble app. Say the workspace name and the request, or set a default workspace in plugin settings. Each message starts a fresh agent. This shortcut sends the transcript directly to the plugin and skips the Index model.
+For a dedicated shortcut, open Index settings, select **Double click & hold**, expand **Other agents**, and choose **Paseo**. If you updated the plugin and Paseo is missing, restart the Pebble app. Say the workspace name and the request, or set a default workspace in plugin settings. To continue an existing chat, say “Message the checkout chat. Does the fix cover guest orders?” The shortcut matches the spoken name locally and uses recent activity to break ties. Other requests start a fresh agent. This shortcut sends the transcript directly to the plugin and skips the Index model.
 
 - **Preview destination** checks local matching without calling the Index model or starting a job. Index can choose differently. **Start test job** uses the same routing with a fixed test prompt.
 - **Workspaces** lists active workspaces by Paseo status. Pinned items appear once at the top. Search filters both project and workspace names. **Refresh** reloads the list.

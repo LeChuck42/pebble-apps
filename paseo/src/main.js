@@ -1,3 +1,4 @@
+import { chatDirectory, sendChat } from './chats.js';
 import { parseOffer, session } from './relay.js';
 import { choices, indexDirectory, randomId, route, workspaces } from './workspaces.js';
 
@@ -21,6 +22,7 @@ function status(config) {
 }
 
 function failure(error) {
+  if (error.messageSent) return 'Paseo may have received this message. Check the chat before retrying.';
   if (error.sent) return 'Paseo may have started this task. Check Paseo before retrying.';
   if (error.code === 'AUTH') return 'Enter the daemon password under Options.';
   if (error.code === 'IDENTITY') return 'Daemon identity mismatch. Copy a new relay link.';
@@ -73,22 +75,36 @@ async function startTask(config, task, title, hint, { phrase = task, workspaceId
 }
 
 Pebble.registerActionHandler(async (req, respond) => {
+  const send = req.action === 'send_paseo_message';
   const direct = req.action === 'send_to_agent';
-  const list = req.action === 'list_paseo_workspaces';
-  if (!direct && !list && req.action !== 'create_paseo_task') return respond.error('PLUGIN_UNAVAILABLE', 'Unsupported action.');
-  const task = trim(direct ? req.args?.message : req.args?.task);
+  const listChats = req.action === 'list_paseo_chats';
+  const list = listChats || req.action === 'list_paseo_workspaces';
+  if (!send && !direct && !list && req.action !== 'create_paseo_task') return respond.error('PLUGIN_UNAVAILABLE', 'Unsupported action.');
+  const task = trim(send || direct ? req.args?.message : req.args?.task);
   if (!list && (!task || task.length > 16000)) return respond.error('INVALID_ARGS', 'Enter a task of 1 to 16000 characters.');
   try {
     const config = await settings();
     if (!config) return respond.error('AUTH_REQUIRED', 'Pair Paseo in plugin settings first.');
+    if (listChats) return respond.ok(await chatDirectory(config, trim(req.args?.query)));
     if (list) return respond.ok(await indexDirectory(config));
     const args = req.args;
     const workspaceId = direct ? undefined : args.workspace_id;
-    if (!direct && !trim(workspaceId)) {
+    if (!direct && !send && !trim(workspaceId)) {
       return respond.error('INVALID_ARGS', 'No job started. Call list_paseo_workspaces and pass an exact workspace_id.');
     }
-    const result = await startTask(config, task, trim(args.title).slice(0, 200),
-      direct ? trim(args.chat_id) : '', { workspaceId });
+    const hint = direct || send ? trim(args.chat_id) : '';
+    // Direct button transcripts bypass Index. Keep an explicit chat request out of new-job routing.
+    const spoken = direct && task.match(/^(?:please\s+)?(?:send (?:a )?message to|send to|message|ask|tell) (?:the )?(?:paseo )?(.{1,200}?)\s+chat\b[.,:!?\s-]*(.*)$/is);
+    let result;
+    if (send || hint.startsWith('chat:') || /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(hint)) {
+      if (!hint.startsWith('chat:')) return respond.error('INVALID_ARGS', 'Use the exact chat_id from list_paseo_chats. Nothing sent.');
+      result = await sendChat(config, hint, task);
+    } else if (spoken) {
+      if (!spoken[2]) return respond.error('INVALID_ARGS', 'What message should go to this chat?');
+      result = await sendChat(config, '', spoken[2], spoken[1]);
+    } else {
+      result = await startTask(config, task, trim(args.title).slice(0, 200), hint, { workspaceId });
+    }
     if (result.error) return respond.error('INVALID_ARGS', result.error);
     respond.ok(result);
   } catch (error) {
