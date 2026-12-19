@@ -17,6 +17,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 .chip { display:inline-block; background:var(--card); border-radius:999px; padding:3px 10px; font-size:13px; margin:6px 4px 0 0; }
 details { margin:16px 0; } summary { cursor:pointer; color:var(--muted); min-height:36px; } #status { font-size:14px; color:var(--muted); margin:12px 0; } ul { padding-left:20px; margin:8px 0; } code { overflow-wrap:anywhere; } [hidden] { display:none!important; }
 #blocked { padding:12px 14px; border-radius:12px; margin:0 0 16px; background:#fdecc8; color:#5c3d00; font-size:14px; line-height:1.45; } #blocked strong { display:block; }
+#deviceCode { font:700 22px ui-monospace,monospace; text-align:center; letter-spacing:.08em; }
 @media(prefers-color-scheme:dark) { :root { --bg:#1c201f; --card:#262c2a; --ink:#eef3f1; --muted:#aab5b0; --line:#3d4643; --accent:#19a37f; } }
 </style>
 </head>
@@ -51,8 +52,18 @@ details { margin:16px 0; } summary { cursor:pointer; color:var(--muted); min-hei
 
 <details id="account"><summary>Account</summary>
 <section id="signedOut" hidden>
+<div id="signInOptions">
 <button id="signin" class="primary">Sign in with ChatGPT</button>
-<p class="hint">One sign-in reaches your Dot, ChatGPT chats and Codex Cloud. It gives the plugin access to your ChatGPT account, used only to list your chats and send them your messages.</p>
+<button id="browserSignin" class="quiet">Sign in with browser</button>
+</div>
+<section id="device" hidden>
+<p>Enter this code in your browser, then return here.</p>
+<input id="deviceCode" readonly aria-label="Sign-in code">
+<button id="deviceOpen" class="primary">Copy code and open browser</button>
+<button id="deviceCancel" class="quiet">Cancel</button>
+<p class="hint">If OpenAI says device code login is off, turn it on in ChatGPT’s Security settings and try again.</p>
+</section>
+<p class="hint">One sign-in reaches your Dot, ChatGPT chats and Codex Cloud. It gives the plugin access to your ChatGPT account, used only to list your chats and send them your messages. Use your browser if you sign in with a passkey.</p>
 </section>
 <section id="signedIn" hidden>
 <p id="who"></p>
@@ -134,6 +145,7 @@ function render(next) {
   $('routes').hidden = !codex.signedIn;
   $('signedOut').hidden = codex.signedIn;
   $('signedIn').hidden = !codex.signedIn;
+  if (codex.signedIn && device) showDevice(null);
   if (!codex.signedIn) { $('account').open = true; return; }
   $('who').textContent = (codex.email ? 'Signed in as ' + codex.email : 'Signed in') + (dots.configured ? '' : '. No Dot on this account.');
   const of = kind => all.filter(c => c.kind === kind).map(c => [keyOf(c), label(c)]);
@@ -219,18 +231,73 @@ $('saveNickname').onclick = () => run(async () => {
 });
 $('refresh').onclick = () => run(async () => { await load(); await loadComputers(); });
 $('account').ontoggle = () => { if ($('account').open && state && state.codex.signedIn) run(loadComputers); };
-$('signin').onclick = () => run(async () => {
-  if (!Pebble.webSignIn) throw new Error('Signing in requires a newer version of the Pebble app.');
-  say('Opening ChatGPT sign-in…');
-  const cookies = await Pebble.webSignIn({ url: 'https://chatgpt.com/auth/login', cookies: SESSION_COOKIES, domain: 'chatgpt.com' });
-  if (!cookies) { say('Sign-in cancelled.'); return; }
-  say('Signing in…');
-  const next = await send({ type: 'connect', session_token: SESSION_COOKIES.map(name => cookies[name]).join('') });
+async function signedIn(next) {
   render(next);
   $('account').open = false;
   await load();
   if (next.dotError) say(next.dotError);
+}
+// Passkeys don't work in the in-app sign-in window, so browser sign-in uses OpenAI's device flow.
+let device = null, wake = null, pollInFlight = null;
+function showDevice(next) {
+  device = next;
+  if (wake) wake();
+  $('deviceCode').value = next ? next.code : '';
+  $('device').hidden = !next;
+  $('signInOptions').hidden = !!next;
+  if (next) pollInFlight = pollDevice(next);
+}
+async function pollDevice(mine) {
+  while (device === mine) {
+    await new Promise(resolve => {
+      const t = setTimeout(() => { wake = null; resolve(); }, mine.interval * 1000);
+      wake = () => { clearTimeout(t); wake = null; resolve(); };
+    });
+    if (device !== mine) return;
+    if (busy || document.hidden) continue;
+    const next = await Pebble.sendMessage('plugin', { type: 'device_poll' }).catch(() => ({ pending: true }));
+    if (next.pending) continue;
+    if (next.error) { if (device === mine) { showDevice(null); say(next.error); } return; }
+    // Success wins over a cancel tapped meanwhile: the plugin already saved the sign-in.
+    if (busy) await signedIn(next).catch(e => say(e.message || 'Something went wrong.'));
+    else await run(() => signedIn(next));
+    return;
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && wake) wake(); });
+$('signin').onclick = () => run(async () => {
+  if (!Pebble.webSignIn) throw new Error('Signing in requires a newer version of the Pebble app.');
+  if (pollInFlight) await pollInFlight;
+  if (state && state.codex.signedIn) return;
+  say('Opening ChatGPT sign-in…');
+  const cookies = await Pebble.webSignIn({ url: 'https://chatgpt.com/auth/login', cookies: SESSION_COOKIES, domain: 'chatgpt.com' });
+  if (!cookies) { say('Sign-in cancelled.'); return; }
+  say('Signing in…');
+  await signedIn(await send({ type: 'connect', session_token: SESSION_COOKIES.map(name => cookies[name]).join('') }));
 });
+$('browserSignin').onclick = () => run(async () => {
+  if (!Pebble.openUrl) throw new Error('Signing in requires a newer version of the Pebble app.');
+  say('Getting a sign-in code…');
+  if (pollInFlight) await pollInFlight;
+  if (state && state.codex.signedIn) return;
+  showDevice(await send({ type: 'device_begin' }));
+  say('');
+});
+$('deviceOpen').onclick = () => {
+  if (!device) return;
+  // Copy synchronously inside the tap, before run() disables inputs; bundled pages may lack navigator.clipboard.
+  $('deviceCode').select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch (_) {}
+  if (!copied && navigator.clipboard) navigator.clipboard.writeText(device.code).catch(() => {});
+  run(async () => {
+    const opened = await Pebble.openUrl(device.url);
+    if (!device) return;
+    const prefix = copied ? 'Code copied. ' : '';
+    say(opened ? prefix + 'Waiting for approval in your browser…' : prefix + 'Open auth.openai.com/codex/device in your browser.');
+  });
+};
+$('deviceCancel').onclick = () => { showDevice(null); say('Sign-in cancelled.'); };
 $('signout').onclick = () => run(async () => {
   chats = []; envs = [];
   render(await send({ type: 'disconnect' }));

@@ -51,4 +51,6 @@ Read by Index and agents; `instanceId` values in the functions above come from t
   does the same with that phrase stripped, or starts a new ChatGPT chat when Off; "start a new
   chat …" always starts a new ChatGPT chat.
 - **Edit names** gives any chat a nickname to say. Naming part of a chat's title also works.
-- **Account**: sign in or out, and connect and pair your computers for Codex sessions.
+- **Account**: sign in or out, and connect and pair your computers for Codex sessions. Use **Sign in
+  with browser** if you sign in with a passkey (needs the `auth.openai.com` permission and device
+  code login enabled in ChatGPT's Security settings).

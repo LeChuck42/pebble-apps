@@ -1,7 +1,7 @@
 {
   "name": "chatgpt",
   "author": "Core Devices",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": true,
   "scripts": {
     "build": "npm --prefix .. run build",
@@ -32,7 +32,7 @@
             "auth.openai.com"
           ]
         },
-        "reason": "To send messages to your Codex sessions",
+        "reason": "To sign in through your browser and send messages to your Codex sessions",
         "required": false
       }
     ],

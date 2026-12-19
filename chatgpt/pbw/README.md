@@ -19,6 +19,15 @@ five minutes before expiry, or after a 401 from the Dot. The tokens grant broad 
 access; the plugin uses them only for the features below. Signing in again with another account
 drops the old account's Dot, paired computers and cached chats; signing out removes all of them.
 
+Passkeys don't work in the in-app sign-in WebView (it has no associated-domain access to OpenAI,
+and browser auth sessions can't share `chatgpt.com`'s session cookies). So Account settings also
+offer **Sign in with browser**, using the Codex CLI's device sign-in: the plugin requests a
+one-time code from `auth.openai.com/api/accounts/deviceauth/usercode`, the settings page shows it
+and opens `auth.openai.com/codex/device` via `Pebble.openUrl`, and polls `deviceauth/token` until
+approved (up to 15 minutes). The grant is traded at `/oauth/token` for an access token and a
+refresh token, which renews the shared session in place of the session cookie. Requires the
+`auth.openai.com` permission and device code login enabled in ChatGPT's Security settings.
+
 Up to v0.3 the Dot and Codex each had their own sign-in. The first read after updating keeps the
 more recently renewed of the two (by access-token expiry) and drops the Dot's copy, so nobody signs in
 again.

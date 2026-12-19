@@ -1,3 +1,7 @@
+## 0.5.6
+
+- Added **Sign in with browser** under Account for passkeys and other logins that don't work in the in-app window (needs the `auth.openai.com` permission and device code login enabled in ChatGPT's Security settings).
+
 ## 0.5.5
 
 - Sending to a new ChatGPT chat no longer fails with "ChatGPT did not accept a new message (prepare)" when ChatGPT accepts the message without a routing token; it is sent without one.

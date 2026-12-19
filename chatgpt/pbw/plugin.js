@@ -1212,6 +1212,7 @@
       var DOT_KEY = "chatgpt-dots.connection.v1";
       var PENDING_KEY = "chatgpt.codex.pending.v1";
       var PENDING_TTL_MS = 30 * 60 * 1e3;
+      var DEVICE_TTL_MS = 15 * 60 * 1e3;
       var RENEW_BEFORE_MS = 5 * 60 * 1e3;
       var VERIFIER_BYTES = 32;
       var STATE_BYTES = 16;
@@ -1240,6 +1241,7 @@
       }
       function createCodexAuth(storage, fetch2, now) {
         var renewing = null;
+        var pendingDevice = null;
         async function load() {
           var raw = await storage.getItem(AUTH_KEY);
           var state = raw ? JSON.parse(raw) : null;
@@ -1270,14 +1272,81 @@
           signedIn.sessionToken = session.sessionToken;
           return signedIn;
         }
+        async function token(fields) {
+          var response = await fetch2(ISSUER + "/oauth/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: util.form(Object.assign({ client_id: CLIENT_ID }, fields))
+          });
+          var tokens = response.status === 200 ? await response.json().catch(function() {
+            return null;
+          }) : null;
+          var signedIn = tokens ? accountOf(tokens.access_token) : null;
+          var refreshToken = tokens && validToken(tokens.refresh_token) ? tokens.refresh_token : fields.refresh_token;
+          if (!signedIn || !validToken(refreshToken) || signedIn.expiresAt - now() < 60 * 1e3) throw authRequired();
+          signedIn.accessToken = tokens.access_token;
+          signedIn.refreshToken = refreshToken;
+          return signedIn;
+        }
+        async function save(state) {
+          pendingDevice = null;
+          await storage.setItem(AUTH_KEY, JSON.stringify(state));
+          console.log("ChatGPT signed in, plan " + util.planOf(state.accessToken));
+          return state;
+        }
+        async function beginDevice() {
+          var response = await fetch2(ISSUER + "/api/accounts/deviceauth/usercode", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ client_id: CLIENT_ID })
+          });
+          var body = response.status === 200 ? await response.json().catch(function() {
+            return null;
+          }) : null;
+          if (!body || !validToken(body.device_auth_id) || !validToken(body.user_code)) {
+            throw PluginError("PLUGIN_UNAVAILABLE", "OpenAI did not start a sign-in (HTTP " + response.status + "). Try again shortly.");
+          }
+          var interval = Math.max(5, Number(body.interval) || 5);
+          pendingDevice = { id: body.device_auth_id, code: body.user_code, at: now() };
+          return { code: body.user_code, url: ISSUER + "/codex/device", interval };
+        }
+        async function pollDevice() {
+          var pending = pendingDevice;
+          if (!pending || now() - pending.at >= DEVICE_TTL_MS) {
+            pendingDevice = null;
+            throw PluginError("AUTH_REQUIRED", "That sign-in took too long. Start signing in again.");
+          }
+          var response;
+          try {
+            response = await fetch2(ISSUER + "/api/accounts/deviceauth/token", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ device_auth_id: pending.id, user_code: pending.code })
+            });
+          } catch (error) {
+            if (error && error.name === "NotAllowedError") throw error;
+            return null;
+          }
+          if (response.status === 403 || response.status === 404 || response.status === 429 || response.status >= 500) {
+            return null;
+          }
+          var grant = response.status === 200 ? await response.json().catch(function() {
+            return null;
+          }) : null;
+          pendingDevice = null;
+          if (!grant || !validToken(grant.authorization_code) || !validToken(grant.code_verifier)) throw authRequired();
+          return save(await token({
+            grant_type: "authorization_code",
+            code: grant.authorization_code,
+            code_verifier: grant.code_verifier,
+            redirect_uri: ISSUER + "/deviceauth/callback"
+          }));
+        }
         async function connect(sessionToken) {
           if (!validToken(sessionToken)) {
             throw PluginError("AUTH_REQUIRED", "ChatGPT sign-in returned an invalid session. Please try again.");
           }
-          var state = await exchange(sessionToken);
-          await storage.setItem(AUTH_KEY, JSON.stringify(state));
-          console.log("ChatGPT signed in, plan " + util.planOf(state.accessToken));
-          return state;
+          return save(await exchange(sessionToken));
         }
         async function current() {
           var state = await load();
@@ -1290,8 +1359,10 @@
             renewing = (async function() {
               var state = await load();
               if (!state) throw signInFirst();
-              var renewed = await exchange(state.sessionToken);
+              var renewed = await (state.refreshToken ? token({ grant_type: "refresh_token", refresh_token: state.refreshToken }) : exchange(state.sessionToken));
               if (renewed.account !== state.account || renewed.user !== state.user) throw authRequired();
+              var latest = await load();
+              if (!latest || latest.account !== state.account || latest.user !== state.user) throw authRequired();
               await storage.setItem(AUTH_KEY, JSON.stringify(renewed));
               return renewed;
             })().finally(function() {
@@ -1360,12 +1431,15 @@
           return { stepUpToken: tokens.access_token, seed: util.fromBase64(pending.seed) };
         }
         async function signOut() {
+          pendingDevice = null;
           await storage.removeItem(AUTH_KEY);
           await storage.removeItem(PENDING_KEY);
         }
         return {
           load,
           connect,
+          beginDevice,
+          pollDevice,
           current,
           renew,
           beginEnroll,
@@ -6857,9 +6931,10 @@
             destination: { kind: where.target ? where.target.kind : null, value: where.value }
           };
         }
-        async function connect(sessionToken) {
+        async function connect(signIn) {
           var before = await auth.load();
-          var after = await auth.connect(sessionToken);
+          var after = await signIn();
+          if (!after) return { pending: true };
           if (!before || before.account !== after.account || before.user !== after.user) {
             await remote.disconnect();
             await dots.disconnect();
@@ -6880,7 +6955,13 @@
             case "connect":
             case "dots_connect":
             case "codex_connect":
-              return connect(message.session_token);
+              return connect(function() {
+                return auth.connect(message.session_token);
+              });
+            case "device_begin":
+              return auth.beginDevice();
+            case "device_poll":
+              return connect(auth.pollDevice);
             case "codex_enroll_begin":
               return auth.beginEnroll(message.entropy);
             case "codex_enroll_finish": {
@@ -7069,7 +7150,8 @@
             return;
           }
           plugin.config(message).then(respond, function(error) {
-            respond({ error: safeError(error).message });
+            var safe = safeError(error), blocked = reach.notAllowedHost(error);
+            respond({ error: blocked ? reach.blockedMessage(blocked) : safe.message });
           });
         });
       }
