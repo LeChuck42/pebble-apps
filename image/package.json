@@ -11,7 +11,7 @@
     "configPage": "src/config.html",
     "usesPermissions": [],
     "plugin": {
-      "description": "Choose a picture on your phone for a watchface or app. Preview the crop and colors before sharing it.",
+      "description": "A plugin for other Pebble apps and watchfaces. Choose a picture on your phone, preview it, then save it for compatible apps to display.",
       "script": "src/plugin/index.js",
       "sources": [
         {

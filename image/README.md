@@ -1,6 +1,6 @@
 # Image
 
-Share one picture from the phone with watchfaces and apps. It runs offline.
+Image is a plugin that shares one picture from your phone with compatible Pebble apps and watchfaces. It runs offline.
 The original file stays in the photo picker. Image stores a reduced bitmap
 without the filename or EXIF metadata. Any app with plugin access can read
 the saved picture. Removing it stops new reads and refreshes subscribers.
