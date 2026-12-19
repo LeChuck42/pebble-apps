@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="320" viewBox="0 0 720 320">
+  <defs>
+    <radialGradient id="sky" cx=".82" cy=".9" r=".91">
+      <stop stop-color="#405fd9"/><stop offset=".56" stop-color="#192d7d"/><stop offset="1" stop-color="#0c1747"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".5" y2="1">
+      <stop stop-color="#deecff"/><stop offset=".33" stop-color="#6679a9"/>
+      <stop offset=".7" stop-color="#b9d1f0"/><stop offset="1" stop-color="#566591"/>
+    </linearGradient>
+    <pattern id="knurl" width="6" height="4" patternUnits="userSpaceOnUse">
+      <rect width="6" height="4" fill="#161e36"/><rect width="2" height="4" fill="#232f50"/>
+    </pattern>
+    <path id="star" d="M-2 -7h4v5h5v4H2v5h-4V2h-5v-4h5Z"/>
+  </defs>
+  <rect width="720" height="320" fill="url(#sky)"/>
+  <g fill="#9ac5ff">
+    <use xlink:href="#star" x="367" y="82"/><use xlink:href="#star" x="686" y="247"/>
+    <path d="M311 36h4v4h-4zM339 137h3v3h-3zM380 196h4v4h-4zM333 275h4v4h-4zM703 40h3v3h-3zM668 75h5v5h-5zM683 160h3v3h-3zM697 122h4v4h-4zM390 295h3v3h-3zM651 303h3v3h-3z"/>
+  </g>
+  <g font-family="Helvetica Neue,Arial,sans-serif">
+    <text x="41" y="139" font-weight="bold" font-size="93" letter-spacing="-4" fill="white">Image</text>
+    <g font-size="32" fill="#92f7e5"><text x="46" y="201">Your photos on</text><text x="46" y="240">your Pebble.</text></g>
+  </g>
+  <rect x="446" y="0" width="160" height="320" fill="url(#knurl)"/>
+  <g fill="#92a3c9" stroke="#1a2646" stroke-width="2">
+    <rect x="397" y="91" width="16" height="40" rx="5"/>
+    <rect x="639" y="67" width="16" height="40" rx="5"/>
+    <rect x="639" y="140" width="16" height="40" rx="5"/>
+    <rect x="639" y="213" width="16" height="40" rx="5"/>
+  </g>
+  <rect x="404" y="22" width="244" height="276" rx="33" fill="#0b1124"/>
+  <rect x="406" y="23" width="240" height="272" rx="31" fill="url(#rim)"/>
+  <rect x="411" y="28" width="230" height="262" rx="27" fill="#0b0d18"/>
+  <rect x="424" y="44" width="204" height="232" rx="4" fill="#000"/>
+  <image x="426" y="46" width="200" height="228" xlink:href="time-2.png"/>
+</svg>

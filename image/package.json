@@ -1,0 +1,27 @@
+{
+  "name": "image",
+  "version": "1.0.0",
+  "author": "Pebble",
+  "scripts": { "test": "node --test test/*.test.cjs" },
+  "pebble": {
+    "displayName": "Image",
+    "uuid": "49808718-8fc5-42cb-b5d4-d882a96db9ae",
+    "sdkVersion": "3",
+    "projectType": "plugin",
+    "configPage": "src/config.html",
+    "usesPermissions": [],
+    "plugin": {
+      "description": "Choose a picture on your phone for a watchface or app. Preview the crop and colors before sharing it.",
+      "script": "src/plugin/index.js",
+      "sources": [
+        {
+          "category": "image",
+          "items": ["photo"],
+          "properties": { "name": ["shortText"], "picture": ["image"] },
+          "supportsMultiple": false,
+          "suggestedRefreshIntervalSec": 3600
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+Put a picture from your phone on your Pebble. Preview the crop and colors, then use it as a background or a small image in a compatible watchface.
+
+In Pinion, add an Image layer and choose Image → Picture as its source. Works offline.
