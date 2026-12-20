@@ -174,6 +174,34 @@ test('renewal that changes account identity requires signing in again', async ()
   assert.ok(!f.storage.has(DOT_KEY));
 });
 
+test('Business Dot accepts the account-scoped member ID and rejects unrelated members', async () => {
+  const accountUser = 'workspace-member';
+  const claims = {
+    exp: 2000000000,
+    'https://api.openai.com/auth': {
+      chatgpt_account_id: ACCOUNT, chatgpt_user_id: USER, chatgpt_account_user_id: accountUser,
+    },
+  };
+  const accessToken = 'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
+  for (const member of [accountUser, USER, 'another-member']) {
+    const f = fixture({ routes: {
+      'GET session': () => json(200, { accessToken, sessionToken: 'session-2' }),
+      'GET /messaging/rooms/room-1': room([
+        { account_user_id: 'dot-member', aeon_id: DOT }, { account_user_id: member, aeon_id: '' },
+      ]),
+    } });
+    const result = await f.connect();
+    if (member === 'another-member') {
+      assert.equal(result.configured, false);
+      assert.ok(!f.storage.has(DOT_KEY));
+    } else {
+      assert.equal(result.configured, true);
+      assert.equal((await f.send({ message: 'test', chat_id: 'dot' })).ok, true);
+      assert.equal(f.calls.at(-1).key, 'POST /messaging/rooms/room-1/messages');
+    }
+  }
+});
+
 test('a room whose human member is not the signed-in user is refused', async () => {
   const f = fixture({
     routes: {
