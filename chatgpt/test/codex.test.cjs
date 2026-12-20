@@ -157,6 +157,124 @@ test('Codex signs in with the ChatGPT web session, like the Dot', async () => {
   await assert.rejects(() => f.configure({ type: 'codex_connect', session_token: 'bad;cookie' }), /invalid session/);
 });
 
+test('browser sign-in polls through pending and network drops, renews once with refresh rotation, and resets on account switch', async () => {
+  let approved = false, online = true, tokenStatus = 403, refreshNum = 0, currentAccount = ACCOUNT;
+  const refreshed = [];
+  const tokenFor = (exp) => jwt({
+    exp, 'https://api.openai.com/auth': { chatgpt_account_id: currentAccount, chatgpt_user_id: 'user-' + currentAccount },
+    'https://api.openai.com/profile': { email: currentAccount + '@example.com' },
+  });
+  const f = fixture({ routes: {
+    'POST https://auth.openai.com/api/accounts/deviceauth/usercode': (init) => {
+      assert.deepEqual(JSON.parse(init.body), { client_id: 'app_EMoamEEZ73f0CkXaXp7hrann' });
+      return json(200, { device_auth_id: 'dev-1', user_code: 'ABCD-1234', interval: '7' });
+    },
+    'POST https://auth.openai.com/api/accounts/deviceauth/token': (init) => {
+      assert.deepEqual(JSON.parse(init.body), { device_auth_id: 'dev-1', user_code: 'ABCD-1234' });
+      if (!online) throw new TypeError('fetch failed');
+      return approved ? json(200, { authorization_code: 'auth-code', code_verifier: 'verifier-1' }) : json(tokenStatus, {});
+    },
+    'POST https://auth.openai.com/oauth/token': (init) => {
+      const body = Object.fromEntries(new URLSearchParams(init.body));
+      if (body.grant_type === 'refresh_token') {
+        refreshed.push(body.refresh_token);
+        return json(200, { access_token: tokenFor(f.clock.now / 1000 + 3600), ...(++refreshNum === 1 ? { refresh_token: 'refresh-2' } : {}) });
+      }
+      if (body.redirect_uri === REDIRECT) return json(200, { access_token: 'step-up-token', refresh_token: 'r' });
+      assert.deepEqual(body, {
+        client_id: 'app_EMoamEEZ73f0CkXaXp7hrann', grant_type: 'authorization_code',
+        code: 'auth-code', code_verifier: 'verifier-1', redirect_uri: 'https://auth.openai.com/deviceauth/callback',
+      });
+      return json(200, { access_token: tokenFor(f.clock.now / 1000 + 600), refresh_token: 'refresh-1' });
+    },
+  } });
+  const begun = await f.configure({ type: 'device_begin' });
+  assert.deepEqual({ ...begun }, { code: 'ABCD-1234', url: 'https://auth.openai.com/codex/device', interval: 7 });
+  assert.deepEqual({ ...(await f.configure({ type: 'device_poll' })) }, { pending: true });
+  tokenStatus = 404;
+  assert.deepEqual({ ...(await f.configure({ type: 'device_poll' })) }, { pending: true });
+  tokenStatus = 503;
+  assert.deepEqual({ ...(await f.configure({ type: 'device_poll' })) }, { pending: true });
+  online = false;
+  assert.deepEqual({ ...(await f.configure({ type: 'device_poll' })) }, { pending: true });
+  assert.equal(f.storage.has('chatgpt.codex.session.v1'), false);
+
+  online = approved = true;
+  assert.equal((await f.configure({ type: 'device_poll' })).codex.signedIn, true);
+  assert.equal(JSON.parse(f.storage.get('chatgpt.codex.session.v1')).refreshToken, 'refresh-1');
+
+  // Concurrent renewals share one refresh request; a later renewal without refresh_token keeps refresh-2.
+  f.clock.now = NOW + 10 * 60 * 1000;
+  await Promise.all([f.agentChats(), f.agentChats()]);
+  assert.deepEqual(refreshed, ['refresh-1']);
+  assert.equal(JSON.parse(f.storage.get('chatgpt.codex.session.v1')).refreshToken, 'refresh-2');
+  f.clock.now += 60 * 60 * 1000;
+  await f.agentChats();
+  assert.deepEqual(refreshed, ['refresh-1', 'refresh-2']);
+  assert.equal(JSON.parse(f.storage.get('chatgpt.codex.session.v1')).refreshToken, 'refresh-2');
+
+  // Signing into a different account via device flow clears enrolled computers.
+  await f.enroll();
+  assert.equal((await f.configure({ type: 'status' })).codex.remoteControl, true);
+  currentAccount = 'acct-2';
+  await f.configure({ type: 'device_begin' });
+  const switched = await f.configure({ type: 'device_poll' });
+  assert.equal(switched.codex.email, 'acct-2@example.com');
+  assert.equal(switched.codex.remoteControl, false);
+});
+
+test('browser sign-in handles expiry, terminal rejections, sign-out, and blocked auth.openai.com', async () => {
+  const usercodeUrl = 'https://auth.openai.com/api/accounts/deviceauth/usercode';
+  const tokenUrl = 'https://auth.openai.com/api/accounts/deviceauth/token';
+  let pollReply = () => json(400, {});
+  const f = fixture({ routes: {
+    ['POST ' + usercodeUrl]: () => json(200, { device_auth_id: 'dev-1', user_code: 'ABCD-1234', interval: '5' }),
+    ['POST ' + tokenUrl]: () => pollReply(),
+  } });
+
+  await f.configure({ type: 'device_begin' });
+  f.clock.now = NOW + 15 * 60 * 1000;
+  await assert.rejects(() => f.configure({ type: 'device_poll' }), /took too long/);
+  assert.equal(f.calls.filter((c) => c.key === 'POST ' + tokenUrl).length, 0);
+
+  await f.configure({ type: 'device_begin' });
+  await assert.rejects(() => f.configure({ type: 'device_poll' }), /expired/);
+  await assert.rejects(() => f.configure({ type: 'device_poll' }), /took too long/);
+
+  await f.configure({ type: 'device_begin' });
+  await f.configure({ type: 'disconnect' });
+  await assert.rejects(() => f.configure({ type: 'device_poll' }), /took too long/);
+
+  // A delayed refresh in another session must not restore a session after sign-out.
+  let finishRefresh, markStarted;
+  const refreshStarted = new Promise((r) => { markStarted = r; });
+  const storage = new Map([['chatgpt.codex.session.v1', JSON.stringify({
+    account: ACCOUNT, user: 'user-1', email: 'eric@example.com', expiresAt: NOW, accessToken: accessToken(NOW / 1000), refreshToken: 'r-1',
+  })]]);
+  const bg = fixture({ storage, routes: {
+    'POST https://auth.openai.com/oauth/token': () => new Promise((r) => {
+      markStarted();
+      finishRefresh = () => r(json(200, { access_token: accessToken(NOW / 1000 + 3600), refresh_token: 'r-2' }));
+    }),
+  } });
+  const fg = fixture({ storage });
+  const pendingRead = bg.agentChats();
+  await refreshStarted;
+  await fg.configure({ type: 'disconnect' });
+  finishRefresh();
+  await pendingRead;
+  assert.equal(storage.has('chatgpt.codex.session.v1'), false);
+
+  await f.configure({ type: 'device_begin' });
+  pollReply = () => { throw Object.assign(new Error('fetch not allowed: ' + tokenUrl), { name: 'NotAllowedError' }); };
+  await assert.rejects(() => f.configure({ type: 'device_poll' }), /permission to connect to auth\.openai\.com/);
+
+  const blocked = fixture({ routes: {
+    ['POST ' + usercodeUrl]: () => { throw Object.assign(new Error('fetch not allowed: ' + usercodeUrl), { name: 'NotAllowedError' }); },
+  } });
+  await assert.rejects(() => blocked.configure({ type: 'device_begin' }), /permission to connect to auth\.openai\.com/);
+});
+
 test('connecting computers takes its PKCE and device key from the settings page entropy', async () => {
   const f = fixture();
   await f.signIn();

@@ -102,10 +102,12 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
   /**
    * Signs in for everything, then looks for the account's Dot: no Dot (or no reaching it) still
    * signs in, and [dotError] says why. Another account drops the old one's Dot, computers and chats.
+   * [signIn] resolves to null while a browser sign-in is still waiting for approval.
    */
-  async function connect(sessionToken) {
+  async function connect(signIn) {
     var before = await auth.load();
-    var after = await auth.connect(sessionToken);
+    var after = await signIn();
+    if (!after) return { pending: true };
     if (!before || before.account !== after.account || before.user !== after.user) {
       await remote.disconnect();
       await dots.disconnect();
@@ -127,7 +129,11 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
       case 'connect':
       case 'dots_connect':
       case 'codex_connect':
-        return connect(message.session_token);
+        return connect(function () { return auth.connect(message.session_token); });
+      case 'device_begin':
+        return auth.beginDevice();
+      case 'device_poll':
+        return connect(auth.pollDevice);
       case 'codex_enroll_begin':
         return auth.beginEnroll(message.entropy);
       case 'codex_enroll_finish': {
@@ -320,7 +326,8 @@ if (typeof Pebble !== 'undefined') {
       return;
     }
     plugin.config(message).then(respond, function (error) {
-      respond({ error: safeError(error).message });
+      var safe = safeError(error), blocked = reach.notAllowedHost(error);
+      respond({ error: blocked ? reach.blockedMessage(blocked) : safe.message });
     });
   });
 }

@@ -16,6 +16,7 @@ var AUTH_KEY = 'chatgpt.codex.session.v1';
 var DOT_KEY = 'chatgpt-dots.connection.v1';
 var PENDING_KEY = 'chatgpt.codex.pending.v1';
 var PENDING_TTL_MS = 30 * 60 * 1000;
+var DEVICE_TTL_MS = 15 * 60 * 1000;
 var RENEW_BEFORE_MS = 5 * 60 * 1000;
 // Settings-page entropy, split into a PKCE verifier, an OAuth state and the device-key seed.
 var VERIFIER_BYTES = 32;
@@ -51,12 +52,14 @@ function accountOf(accessToken) {
 
 /**
  * The one ChatGPT sign-in the Dot, ChatGPT chats and Codex run as: the web session cookie
- * `Pebble.webSignIn` captures, traded at chatgpt.com for an access token. Only one copy is stored, so
- * a renewal (which rotates the session token) can't leave another feature with a stale one.
+ * `Pebble.webSignIn` captures, traded at chatgpt.com for an access token, or the Codex CLI's device
+ * sign-in, approved in the browser and renewed with its refresh token. Only one copy is stored, so
+ * a renewal (which rotates the session or refresh token) can't leave another feature with a stale one.
  */
 function createCodexAuth(storage, fetch, now) {
   // Concurrent calls in one session share one renewal instead of each rotating the session token.
   var renewing = null;
+  var pendingDevice = null;
 
   /** The saved session; a v0.3 Dot's own copy is adopted when it is the more recently renewed, then dropped. */
   async function load() {
@@ -87,14 +90,85 @@ function createCodexAuth(storage, fetch, now) {
     return signedIn;
   }
 
+  /** Trades an approved device sign-in, or a refresh token, for the signed-in state. */
+  async function token(fields) {
+    var response = await fetch(ISSUER + '/oauth/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: util.form(Object.assign({ client_id: CLIENT_ID }, fields)),
+    });
+    var tokens = response.status === 200 ? await response.json().catch(function () { return null; }) : null;
+    var signedIn = tokens ? accountOf(tokens.access_token) : null;
+    // A renewal may keep its refresh token instead of rotating it.
+    var refreshToken = tokens && validToken(tokens.refresh_token) ? tokens.refresh_token : fields.refresh_token;
+    if (!signedIn || !validToken(refreshToken) || signedIn.expiresAt - now() < 60 * 1000) throw authRequired();
+    signedIn.accessToken = tokens.access_token;
+    signedIn.refreshToken = refreshToken;
+    return signedIn;
+  }
+
+  async function save(state) {
+    pendingDevice = null;
+    await storage.setItem(AUTH_KEY, JSON.stringify(state));
+    console.log('ChatGPT signed in, plan ' + util.planOf(state.accessToken));
+    return state;
+  }
+
+  /** Starts the Codex CLI's device sign-in: the user enters [code] at [url] in their browser. */
+  async function beginDevice() {
+    var response = await fetch(ISSUER + '/api/accounts/deviceauth/usercode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: CLIENT_ID }),
+    });
+    var body = response.status === 200 ? await response.json().catch(function () { return null; }) : null;
+    if (!body || !validToken(body.device_auth_id) || !validToken(body.user_code)) {
+      throw PluginError('PLUGIN_UNAVAILABLE', 'OpenAI did not start a sign-in (HTTP ' + response.status + '). Try again shortly.');
+    }
+    var interval = Math.max(5, Number(body.interval) || 5);
+    pendingDevice = { id: body.device_auth_id, code: body.user_code, at: now() };
+    return { code: body.user_code, url: ISSUER + '/codex/device', interval: interval };
+  }
+
+  /** One check on the device sign-in: null until approved in the browser, then signed in. */
+  async function pollDevice() {
+    var pending = pendingDevice;
+    if (!pending || now() - pending.at >= DEVICE_TTL_MS) {
+      pendingDevice = null;
+      throw PluginError('AUTH_REQUIRED', 'That sign-in took too long. Start signing in again.');
+    }
+    var response;
+    try {
+      response = await fetch(ISSUER + '/api/accounts/deviceauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device_auth_id: pending.id, user_code: pending.code }),
+      });
+    } catch (error) {
+      if (error && error.name === 'NotAllowedError') throw error;
+      // A poll dropped while the app was in the background counts as still waiting.
+      return null;
+    }
+    // 403/404 mean not approved yet (as the Codex CLI reads them); 429/5xx retry on the next tick.
+    if (response.status === 403 || response.status === 404 || response.status === 429 || response.status >= 500) {
+      return null;
+    }
+    var grant = response.status === 200 ? await response.json().catch(function () { return null; }) : null;
+    pendingDevice = null;
+    if (!grant || !validToken(grant.authorization_code) || !validToken(grant.code_verifier)) throw authRequired();
+    return save(await token({
+      grant_type: 'authorization_code',
+      code: grant.authorization_code,
+      code_verifier: grant.code_verifier,
+      redirect_uri: ISSUER + '/deviceauth/callback',
+    }));
+  }
+
   async function connect(sessionToken) {
     if (!validToken(sessionToken)) {
       throw PluginError('AUTH_REQUIRED', 'ChatGPT sign-in returned an invalid session. Please try again.');
     }
-    var state = await exchange(sessionToken);
-    await storage.setItem(AUTH_KEY, JSON.stringify(state));
-    console.log('ChatGPT signed in, plan ' + util.planOf(state.accessToken));
-    return state;
+    return save(await exchange(sessionToken));
   }
 
   /** A signed-in state with an access token good for at least a few minutes. */
@@ -111,8 +185,12 @@ function createCodexAuth(storage, fetch, now) {
       renewing = (async function () {
         var state = await load();
         if (!state) throw signInFirst();
-        var renewed = await exchange(state.sessionToken);
+        var renewed = await (state.refreshToken
+          ? token({ grant_type: 'refresh_token', refresh_token: state.refreshToken })
+          : exchange(state.sessionToken));
         if (renewed.account !== state.account || renewed.user !== state.user) throw authRequired();
+        var latest = await load();
+        if (!latest || latest.account !== state.account || latest.user !== state.user) throw authRequired();
         await storage.setItem(AUTH_KEY, JSON.stringify(renewed));
         return renewed;
       })().finally(function () { renewing = null; });
@@ -187,12 +265,14 @@ function createCodexAuth(storage, fetch, now) {
   }
 
   async function signOut() {
+    pendingDevice = null;
     await storage.removeItem(AUTH_KEY);
     await storage.removeItem(PENDING_KEY);
   }
 
   return {
-    load: load, connect: connect, current: current, renew: renew, beginEnroll: beginEnroll, finishEnroll: finishEnroll, signOut: signOut,
+    load: load, connect: connect, beginDevice: beginDevice, pollDevice: pollDevice,
+    current: current, renew: renew, beginEnroll: beginEnroll, finishEnroll: finishEnroll, signOut: signOut,
   };
 }
 
