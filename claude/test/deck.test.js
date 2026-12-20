@@ -87,6 +87,8 @@ test('deck actions enforce kind and size and use the root parent in an empty cha
   const base = '/api/organizations/' + org + '/chat_conversations/' + chat;
   const {client, requests} = fixture({
     [base + '?tree=True&rendering_mode=messages&render_all_tools=true']: {uuid: chat, chat_messages: []},
+    ['/api/organizations/' + org + '/mcp/remote_servers_with_connection']: [],
+    '/api/account': {settings:{}},
     [base + '/completion']: {}
   });
   const session_id = 'chat:' + chat;

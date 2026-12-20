@@ -711,6 +711,8 @@ static void back_click(ClickRecognizerRef recognizer, void *unused) {
     case ERROR:
     case WAITING: {
       if (s_deferred_op) {
+        // Background reads only start on the latest page. Cancel any queued move to older history.
+        s_history_cursor[0] = 0;
         s_deferred_op = 0;
         clear_pending();
         show_history();
