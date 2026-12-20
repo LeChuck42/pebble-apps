@@ -447,11 +447,7 @@ function insertBlock(content, block, placement) {
     return prefix + (prefix ? '\n' : '') + block.replace(/\n+$/, '\n') + (suffix ? '\n' + suffix : '');
   }
   var base = content.replace(/\s*$/, '');
-  return (base ? base + '\n' : '') + block.replace(/\n+$/, '\n');
-}
-
-async function appendExisting(root, path, block, placement) {
-  return rewriteExisting(root, path, function (content) { return insertBlock(content, block, placement); });
+  return (base ? base + '\n\n' : '') + block.replace(/\n+$/, '\n');
 }
 
 async function appendOrCreate(root, path, block) {
@@ -609,19 +605,43 @@ Pebble.registerSourceHandler(async function (request, respond) {
   respond.error('INVALID_REQUEST', 'Unsupported Obsidian/Markdown Notes source.');
 });
 
-function noteBlock(text, args, current, now, hasToday) {
-  var tag = current.tag ? ' #' + current.tag : '';
-  var metadata = locationInlineLines(args.location, current.includeLocation);
-  var block = '';
+function insertDailyNote(content, text, args, current, now) {
+  var newline = content.indexOf('\r\n') >= 0 ? '\r\n' : '\n';
+  var heading = '## ' + displayDate(now);
+  var top = current.appendPlacement === 'top';
+  var offset = insertionOffset(content);
+  var lines = content.slice(offset).split('\n');
+  var start = -1, end = content.length, fence = '';
+  // Check if today's date has already been added as a H2 header
+  for (var i = 0; i < lines.length; ++i) {
+    var line = lines[i].replace(/\s+$/, '');
+    var marker = line.match(/^ {0,3}(\x60{3,}|~{3,})/);
+    if (fence) {
+      if (marker && marker[1].indexOf(fence) === 0 && marker[0] === line) fence = '';
+    } else if (marker) {
+      fence = marker[1];
+    } else if (start !== -1 && /^#{1,6}(?:\s|$)/.test(line)) {
+      end = offset;
+      break;
+    } else if (line === heading) {
+      start = Math.min(content.length, offset + lines[i].length + 1);
+    }
+    offset += lines[i].length + 1;
+  }
 
   // If the note doesn't have today's date as a header, add it
-  if (!hasToday) block = '## ' + displayDate(now) + '\n';
-
+  var pos = start < 0 ? (top ? insertionOffset(content) : content.length) : (top ? start : end);
+  var prefix = content.slice(0, pos).replace(/(?:\r?\n)+$/, '');
+  var suffix = content.slice(pos).replace(/^(?:\r?\n)+/, '');
+  var block = start < 0 ? heading + newline : '';
   // Then add the content as a timestamped list item (i.e. '- (12:35) saw a bird')
-  block = block.concat('- (' + displayTime(now) + ') ' + text + tag);
-  if (metadata.length) block += '\n' + metadata.join('\n') + '\n';
-
-  return block;
+  var parts = text.split('\n');
+  if (current.tag) parts[0] += ' #' + current.tag;
+  var metadata = locationInlineLines(args.location, current.includeLocation);
+  block += '- (' + displayTime(now) + ') ' + parts.concat(metadata).join(newline + '  ') + newline;
+  if (prefix) prefix += start < 0 ? newline + newline : newline;
+  if (suffix && (start < 0 || !top)) block += newline;
+  return prefix + block + suffix;
 }
 
 function newNoteContent(text, args, current, now) {
@@ -652,25 +672,15 @@ async function createNote(args, respond) {
   }
   var now = new Date();
   var path = current.selectedNotePath;
-  var hasToday = false;
-
-  // Check if today's date has already been added as a H2 header
-  if (current.noteMode === 'append') {
-    try {
-      var existing = await readExisting(root.handle, path);
-      hasToday = existing.indexOf('## ' + displayDate(now) + '\n') != -1;
-    } catch (e) {
-      failWrite(respond, path, e); return;
-    }
-  }
-
   try {
     await serialized(async function () {
       if (current.noteMode === 'create') {
         var content = newNoteContent(text, args, current, now);
         path = await createUniqueFile(root.handle, current.notesFolder, noteFilename(current.noteFilename, text, now), content);
       } else {
-        await appendExisting(root.handle, path, noteBlock(text, args, current, now, hasToday), current.appendPlacement);
+        await rewriteExisting(root.handle, path, function (content) {
+          return insertDailyNote(content, text, args, current, now);
+        });
       }
     });
   } catch (error) {

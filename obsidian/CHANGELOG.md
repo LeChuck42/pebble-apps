@@ -1,3 +1,7 @@
+## 0.3.3
+
+- Group appended notes by day with one timestamp per entry. Newest-first and newest-last placement both work within each day.
+
 # Changelog
 
 ## 0.3.2

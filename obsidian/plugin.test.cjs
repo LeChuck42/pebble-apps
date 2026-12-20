@@ -59,3 +59,21 @@ test('a folder the host reports as NotFound is gone; NotAllowed is only withdraw
   assert.strictEqual(await plugin.folderGone(failing('NotAllowedError')), false);
   assert.strictEqual(await plugin.folderGone({ kind: 'file', getFile: () => Promise.resolve({}) }), false);
 });
+
+test('daily notes stay below the date and ahead of the next section in both directions', () => {
+  const add = (s, t, placement) => plugin.insertDailyNote(s, t, {}, {appendPlacement: placement}, now);
+  const top = '---\na: b\n---\n# Inbox\n\n';
+  const first = add(top + '## Old\n', 'one', 'top');
+  assert.equal(add(first, 'two', 'top'), top + '## 2026-11-04\n- (09:43) two\n- (09:43) one\n\n## Old\n');
+  assert.equal(add(first, 'two', 'bottom'), top + '## 2026-11-04\n- (09:43) one\n- (09:43) two\n\n## Old\n');
+  assert.equal(add('## 2026-11-04  \r\n- old\r\n', 'a', 'bottom'), '## 2026-11-04  \r\n- old\r\n- (09:43) a\r\n');
+  assert.equal(add('## 2026-11-04', 'a', 'bottom'), '## 2026-11-04\n- (09:43) a\n');
+  assert.equal(plugin.insertBlock('old\n', 'task\n', 'bottom'), 'old\n\ntask\n');
+});
+
+test('ignore fake headings and keep multiline notes and metadata inside their list item', () => {
+  const file = '### 2026-11-04\n~~~\n## 2026-11-04\n~~~';
+  const args = {location: {latitude: 1, longitude: 2}};
+  const result = plugin.insertDailyNote(file, 'a\n## b\n- c', args, {tag:'inbox', includeLocation:true}, now);
+  assert.equal(result, file + '\n\n## 2026-11-04\n- (09:43) a #inbox\n  ## b\n  - c\n  [location:: geo:1,2]\n');
+});

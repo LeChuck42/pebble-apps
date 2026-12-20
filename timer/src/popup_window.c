@@ -187,6 +187,9 @@ static void layers_center_in_window(PopupWindow *popup_window) {
   GRect text_frame = layer_get_frame(text_layer_get_layer(popup_window->text));
 #ifndef PBL_PLATFORM_APLITE
   text_frame.origin.y = text_origin_y;
+  if (window_frame.size.h > 180 && text_origin_y < window_frame.size.h) {
+    text_frame.size.h = window_frame.size.h - text_origin_y;
+  }
 #endif
   text_frame.size.w = layer_get_bounds(window_get_root_layer(popup_window->window)).size.w -
     ((popup_window->action_visible) ? horiz_off : 0);
