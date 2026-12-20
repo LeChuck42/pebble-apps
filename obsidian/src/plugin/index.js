@@ -191,9 +191,17 @@ function noteFilename(template, text, now) {
   return cleanName(name) || 'note';
 }
 
+// Returns the date as a string with format 'YYYY-MM-DD' i.e. '2026-12-25'
+function displayDate(date) {
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+}
+
+function displayTime(date) {
+  return pad(date.getHours()) + ':' + pad(date.getMinutes())
+}
+
 function displayTimestamp(date) {
-  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) +
-    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+  return displayDate(date) + ' ' + displayTime(date)
 }
 
 function markdownEscape(text) { return String(text).replace(/\r\n?/g, '\n').trim(); }
@@ -439,7 +447,7 @@ function insertBlock(content, block, placement) {
     return prefix + (prefix ? '\n' : '') + block.replace(/\n+$/, '\n') + (suffix ? '\n' + suffix : '');
   }
   var base = content.replace(/\s*$/, '');
-  return (base ? base + '\n\n' : '') + block.replace(/\n+$/, '\n');
+  return (base ? base + '\n' : '') + block.replace(/\n+$/, '\n');
 }
 
 async function appendExisting(root, path, block, placement) {
@@ -601,11 +609,18 @@ Pebble.registerSourceHandler(async function (request, respond) {
   respond.error('INVALID_REQUEST', 'Unsupported Obsidian/Markdown Notes source.');
 });
 
-function noteBlock(text, args, current, now) {
+function noteBlock(text, args, current, now, hasToday) {
   var tag = current.tag ? ' #' + current.tag : '';
   var metadata = locationInlineLines(args.location, current.includeLocation);
-  var block = '## ' + displayTimestamp(now) + '\n\n' + text + tag + '\n';
+  var block = '';
+
+  // If the note doesn't have today's date as a header, add it
+  if (!hasToday) block = '## ' + displayDate(now) + '\n';
+
+  // Then add the content as a timestamped list item (i.e. '- (12:35) saw a bird')
+  block = block.concat('- (' + displayTime(now) + ') ' + text + tag);
   if (metadata.length) block += '\n' + metadata.join('\n') + '\n';
+
   return block;
 }
 
@@ -637,13 +652,25 @@ async function createNote(args, respond) {
   }
   var now = new Date();
   var path = current.selectedNotePath;
+  var hasToday = false;
+
+  // Check if today's date has already been added as a H2 header
+  if (current.noteMode === 'append') {
+    try {
+      var existing = await readExisting(root.handle, path);
+      hasToday = existing.indexOf('## ' + displayDate(now) + '\n') != -1;
+    } catch (e) {
+      failWrite(respond, path, e); return;
+    }
+  }
+
   try {
     await serialized(async function () {
       if (current.noteMode === 'create') {
         var content = newNoteContent(text, args, current, now);
         path = await createUniqueFile(root.handle, current.notesFolder, noteFilename(current.noteFilename, text, now), content);
       } else {
-        await appendExisting(root.handle, path, noteBlock(text, args, current, now), current.appendPlacement);
+        await appendExisting(root.handle, path, noteBlock(text, args, current, now, hasToday), current.appendPlacement);
       }
     });
   } catch (error) {
