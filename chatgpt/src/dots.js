@@ -73,6 +73,16 @@ function createDotsService(storage, fetch, auth) {
     }
   }
 
+  // Business rooms can identify the member by the account-scoped ID.
+  function matchesMember(session, member) {
+    if (!session || !session.user || typeof member !== 'string' || !member.trim()) return false;
+    if (member === session.user) return true;
+    var claims = session.accessToken && util.jwtClaims(session.accessToken);
+    var auth = claims && claims['https://api.openai.com/auth'];
+    return !!(auth && session.account && auth.chatgpt_account_id === session.account &&
+      auth.chatgpt_user_id === session.user && auth.chatgpt_account_user_id === member);
+  }
+
   /** The account's primary Dot and its one-to-one room, verified against the signed-in user. */
   async function discover() {
     var primary = await authed('GET', '/tbo/primary');
@@ -96,7 +106,7 @@ function createDotsService(storage, fetch, auth) {
     var session = await auth.load();
     if (!room || room.type !== 'DM' || room.app_source !== 'chatgpt:messaging' || room.id !== profile.messaging_room_id ||
         room.aeon_id !== profile.id || members.length !== 2 || !hasDot || humans.length !== 1 ||
-        !session || !session.user || humans[0].account_user_id !== session.user) {
+        !matchesMember(session, humans[0].account_user_id)) {
       throw PluginError('PLUGIN_UNAVAILABLE', 'Your Dot did not match its room. Open ChatGPT, then sign in again.');
     }
     return { account: session.account, user: session.user, room: room.id, dotName: typeof profile.display_name === 'string' && profile.display_name ? profile.display_name : 'Dot' };
