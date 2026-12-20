@@ -882,7 +882,7 @@ var ACTIONS = {
     domains: AUTOMATION_DOMAINS,
     run: async function (targets, args) {
       // A name like "Good night" can match a scene and the script behind it; run only the best kind.
-      if (!args.instanceId && targets.length > 1) {
+      if (targets.length > 1) {
         var exact = targets.filter(function (e) { return lower(e.name) === lower(args.name); });
         if (exact.length) targets = exact;
         if (targets.length > 1) {

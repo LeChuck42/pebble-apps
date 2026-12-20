@@ -585,3 +585,16 @@ test('room and type narrow names before matching, even when other rooms contain 
   assert.ok(scenes['scene.new'].manually_runnable.boolean.value);
   assert.equal(p.context.normalizeUrl('abc.ui.nabu.casa', true), REMOTE);
 });
+
+test('ambiguous automation selectors never trigger more than one service', async () => {
+  const home = fakeHome();
+  home.states.push(entity('scene.movie2', 'unknown', {friendly_name:'Movie Night 2'}));
+  home.areas[0].entities.push('scene.movie', 'scene.movie2');
+  const p = await connected({home});
+  for (const args of [{instanceId:' ',name:'movie'}, {instanceId:'living_room',type:'scene'}]) {
+    const result = await p.action('run_automation', args);
+    assert.equal(result.code, 'INVALID_ARGS');
+    assert.match(result.message, /scene\.movie2/);
+  }
+  assert.equal(p.services().length, 0);
+});

@@ -65,10 +65,14 @@
   // plain-HTTP server on the local network, and the plugin can.
   function send(message) { return Pebble.sendMessage('plugin', message); }
 
-  async function showAreas() {
+  async function showAreas(keepStatus, waiting) {
     var result = await send({ type: 'areas' });
     $('areas').innerHTML = '';
-    if (result.error) { say($('status').textContent + '\n' + result.error); return; }
+    if (result.error) {
+      say(keepStatus ? $('status').textContent + '\n' + result.error : result.error);
+      return;
+    }
+    if (!keepStatus) say(['Connected.'].concat(waiting).join('\n'));
     (result.areas || []).forEach(function (area) {
       var li = document.createElement('li');
       var name = document.createElement('span');
@@ -106,8 +110,7 @@
       $('areas').innerHTML = '';
       return;
     }
-    if (!keepStatus) say(['Connected.'].concat(waiting).join('\n'));
-    showAreas();
+    await showAreas(keepStatus, waiting);
   }
 
   $('connect').onclick = async function () {
