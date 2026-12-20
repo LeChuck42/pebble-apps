@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 2,
+  "targetPlatforms": [
+    "blinix"
+  ],
+  "resources": {
+    "media": []
+  },
+  "watchapp": {
+    "watchface": false
+  },
+  "messageKeys": [
+    "Req",
+    "Op",
+    "Kind",
+    "Id",
+    "Cursor",
+    "Text",
+    "Title",
+    "State",
+    "Index",
+    "Total",
+    "Next",
+    "Prev"
+  ],
+  "usesPermissions": [
+    {
+      "name": "WatchMicrophone",
+      "reason": "Dictate replies to Claude"
+    }
+  ]
+}

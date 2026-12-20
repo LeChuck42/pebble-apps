@@ -41,7 +41,7 @@ async function main() {
       const result = spawnSync('python3', ['-c',
         'import getpass,sys; sys.stdout.write(getpass.getpass("Claude sessionKey: "))'],
       {stdin: 'inherit', stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8'});
-      if (result.status !== 0 || !result.stdout) throw Error('Sign-in cancelled.');
+      if (result.status !== 0 || !result.stdout) throw Object.assign(Error('Sign-in cancelled.'), {code: 'CANCELLED'});
       return result.stdout.trim();
     } finally { io.resume(); }
   }

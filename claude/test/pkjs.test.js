@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const script = fs.readFileSync(require.resolve('../src/pkjs/pebble-js-app.js'), 'utf8');
+const script = fs.readFileSync(require.resolve('../cyberdeck/src/pkjs/pebble-js-app.js'), 'utf8');
 
 function watch(invokeAction) {
   let onMessage;
@@ -103,4 +103,20 @@ test('a long Claude message occupies one row and the reader returns every chunk'
     cursor = part.Next;
   } while (cursor);
   assert.equal(joined, body);
+});
+
+test('long tool-only turns return bounded pages and a usable older cursor', async () => {
+  let reads = 0;
+  const send = watch(async ({args}) => {
+    assert.equal(args.cursor, reads ? String(reads) : undefined);
+    return {ok: true, semanticResult: JSON.stringify({
+      next_cursor: String(++reads), messages: [{role: 'tool', text: 'tool ' + reads}]
+    })};
+  });
+  const request = {Op: 2, Kind: 1, Id: 'code:cse_demo'};
+  const [latest] = await send({...request, Req: 1});
+  assert.equal(reads, 3);
+  assert.equal(latest.Text, 'tool 3\ntool 2\ntool 1');
+  const [older] = await send({...request, Req: 2, Cursor: latest.Next});
+  assert.equal(older.Text, 'tool 6\ntool 5\ntool 4');
 });

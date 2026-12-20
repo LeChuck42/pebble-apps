@@ -60,9 +60,12 @@ function transcriptRows(parts) {
   return rows;
 }
 
-async function readTranscript(kind, session_id, page) {
+async function readTranscript(kind, session_id, page, current) {
   const fetched = new Set();
   while (!page || (page.cursor && (page.rows?.length ?? 0) <= 1)) {
+    if (generation !== current) throw new Error('Navigation changed.');
+    // A long run of tools can collapse many server pages into one turn.
+    if (fetched.size >= 3) break;
     const cursor = page?.cursor;
     if (fetched.has(cursor)) throw new Error('History cursor repeated. Refresh the conversation.');
     fetched.add(cursor);
@@ -74,7 +77,7 @@ async function readTranscript(kind, session_id, page) {
   return page;
 }
 
-async function readPage(p) {
+async function readPage(p, current) {
   const kind = p.Kind === 1 ? 'code' : 'chat';
   const session_id = p.Op === 2 ? p.Id : undefined;
   if (p.Op === 2 && !session_id) throw new Error('Choose a conversation.');
@@ -84,7 +87,7 @@ async function readPage(p) {
   }
   const older = p.Op === 2;
   if (older) {
-    page = await readTranscript(kind, session_id, page);
+    page = await readTranscript(kind, session_id, page, current);
   } else if (!page?.rows) {
     const cursor = page?.cursor;
     const {semanticResult} = await invoke('read_conversations', {kind, session_id, cursor});
@@ -96,7 +99,7 @@ async function readPage(p) {
     page = {kind, session_id, rows, cursor: data.next_cursor, state: clip(data.status, 63)};
   }
   // Keep the oldest turn until the next server page tells us whether it continues.
-  const start = older ? Math.max(page.cursor ? 1 : 0, page.rows.length - pageSize) : 0;
+  const start = older ? Math.max(page.cursor && page.rows.length > 1 ? 1 : 0, page.rows.length - pageSize) : 0;
   const end = older ? page.rows.length : pageSize;
   const rows = page.rows.slice(start, end);
   const remaining = older ? page.rows.slice(0, start) : page.rows.slice(end);
@@ -118,7 +121,7 @@ async function readPage(p) {
 }
 
 async function dispatch(p) {
-  const current = ++generation;
+  const current = generation;
   try {
     if (p.Op === 4) {
       const parts = turns.get(p.Id), index = p.Cursor ? Number(p.Cursor) : 0;
@@ -139,13 +142,14 @@ async function dispatch(p) {
       if (generation === current) await reply({Req: p.Req, Op: 3, Total: 0, Text: clip(result.text || 'Sent', 240)});
       return;
     }
-    const {rows, Next, State} = await readPage(p);
+    const {rows, Next, State} = await readPage(p, current);
     for (let Index = 0; Index < Math.max(rows.length, 1) && generation === current; Index++) {
       await reply({Req: p.Req, Op: p.Op, Index, Total: rows.length, Next, State, ...rows[Index]});
     }
   } catch (error) {
     if (generation === current) {
-      const Text = p.Op === 3 ? 'Check Claude before retrying. ' + error.message : error.message;
+      const reason = error?.message || 'Companion delivery failed.';
+      const Text = p.Op === 3 ? 'Check Claude before retrying. ' + reason : reason;
       await reply({Req: p.Req, Op: 0, Text: clip(Text, 240)}).catch(() => {});
     }
   }
@@ -159,6 +163,7 @@ Pebble.addEventListener('appmessage', event => {
     return;
   }
   // Serialize watch requests and keep only the latest navigation request while busy.
+  ++generation;
   if (pending) {
     pending.next = request;
     return;

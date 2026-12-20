@@ -16,7 +16,10 @@ function fixture(routes) {
     requests.push([path, options]);
     const row = routes[path];
     assert.ok(row, path);
-    return {status: 200, json: async () => row};
+    return {status: 200, json: async () => row, text: async () => {
+      const uuid = JSON.parse(options.body).turn_message_uuids.assistant_message_uuid;
+      return 'data: ' + JSON.stringify({type:'message_start',message:{uuid}}) + '\n\ndata: {"type":"message_stop"}';
+    }};
   }, Date.now);
   return {client, requests};
 }
@@ -78,4 +81,23 @@ test('terminal settings use the plugin sign-in path and organization picker', as
   assert.deepEqual(terminalMessages, ['connect', 'organization']);
   await terminal.apply('disconnect', signedIn, {config, ask: async () => 'y'});
   assert.equal(values.size, 0);
+});
+
+test('deck actions enforce kind and size and use the root parent in an empty chat', async () => {
+  const base = '/api/organizations/' + org + '/chat_conversations/' + chat;
+  const {client, requests} = fixture({
+    [base + '?tree=True&rendering_mode=messages&render_all_tools=true']: {uuid: chat, chat_messages: []},
+    [base + '/completion']: {}
+  });
+  const session_id = 'chat:' + chat;
+  await assert.rejects(client.action({action:'read_conversations', args:{kind:'code',session_id}}), /Invalid conversation/);
+  const reply = message => client.action({action:'reply_to_conversation',args:{session_id,message}});
+  await assert.rejects(reply('x'.repeat(801)), /too long/);
+  assert.equal(requests.length, 0);
+  const result = await client.action({action:'read_conversations', args:{kind:'chat',session_id}});
+  assert.deepEqual(JSON.parse(result.semanticResult).messages, []);
+  await reply('Hello');
+  const posts = requests.filter(([url]) => url === base + '/completion');
+  assert.equal(posts.length, 1);
+  assert.equal(JSON.parse(posts[0][1].body).parent_message_uuid, '00000000-0000-4000-8000-000000000000');
 });

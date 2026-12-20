@@ -527,13 +527,14 @@ function createService(storage, fetch, now) {
   }
 
   async function deckSend(args) {
+    var deadline = now() + ACTION_BUDGET_MS;
     if (typeof args.message !== 'string' || !args.message.trim() || args.message.length > 16000) throw invalid('Enter 1 to 16,000 characters.');
     var state = await required(), ref = sessionRef(args.session_id);
     orgPath(state);
     if (ref.kind !== 'code' && ref.kind !== 'chat') throw invalid('Choose a chat or Code session.');
     if (sending) throw invalid('A message is already being sent.');
     sending = true;
-    try { return await send(state, ref, args.message); } finally { sending = false; }
+    try { return await send(state, ref, args.message, deadline); } finally { sending = false; }
   }
   async function config(message) {
     switch (message && message.type) {
@@ -805,10 +806,11 @@ function createService(storage, fetch, now) {
       }
       await postCodeEvent(state, ref.id, id, text);
     } else {
-      var branch = chatBranch(data), leaf = branch.messages[branch.messages.length - 1];
-      if (leaf.sender !== 'assistant' || data.is_streaming) throw invalid('Wait for Claude to finish the current reply before sending.');
+      var empty = Array.isArray(data.chat_messages) && data.chat_messages.length === 0;
+      var branch = empty ? null : chatBranch(data);
+      if (data.is_streaming || (branch && branch.messages[branch.messages.length - 1].sender !== 'assistant')) throw invalid('Wait for Claude to finish the current reply before sending.');
       var existingTools = await fetchToolsData(state);
-      id = await completeChat(state, ref.id, data, branch.leaf, text, existingTools, deadline);
+      id = await completeChat(state, ref.id, data, branch ? branch.leaf : ROOT_MESSAGE, text, existingTools, deadline);
     }
     var title = (ref.kind === 'chat' ? data.name : data.title) || 'Untitled';
     return { text: 'Message submitted to Claude: ' + title + '.',

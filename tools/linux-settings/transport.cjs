@@ -13,7 +13,7 @@ function storage(dir) {
         try {
           const st = await file.stat();
           if (!st.isFile() || st.uid !== process.getuid() || (st.mode & 0o077)) {
-            throw Error('Settings must be owned by you with mode 0600.');
+            throw Object.assign(Error('Settings must be owned by you with mode 0600.'), {code: 'INVALID_PERMISSIONS'});
           }
           return await file.readFile('utf8');
         } finally { await file.close(); }
@@ -26,7 +26,7 @@ function storage(dir) {
       await fs.mkdir(dir, {recursive: true, mode: 0o700});
       const actual = await fs.lstat(dir);
       if (!actual.isDirectory() || actual.uid !== process.getuid() || (actual.mode & 0o077)) {
-        throw Error('Settings directory must be owned by you with mode 0700.');
+        throw Object.assign(Error('Settings directory must be owned by you with mode 0700.'), {code: 'INVALID_PERMISSIONS'});
       }
       const tmp = await fs.mkdtemp(path.join(dir, '.write-'));
       const source = path.join(tmp, 'settings');

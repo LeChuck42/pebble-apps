@@ -1,3 +1,7 @@
+## 0.5.8
+
+- Support browsing and replying to chats and Claude Code sessions from Cyberdeck. The phone plugin still installs without a watch app.
+
 ## 0.5.7
 
 - New setups now default to "New Claude chat" instead of Claude Duet. Claude Duet stays available to pick in settings, and existing Duet selections are kept.

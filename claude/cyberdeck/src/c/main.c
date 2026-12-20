@@ -89,7 +89,11 @@ static void timeout(void *unused) {
 
 static void send_request(int op, bool refresh) {
   if (s_pending) {
-    if (s_refreshing && !refresh) s_deferred_op = op;
+    if (s_refreshing && !refresh && !s_deferred_op) {
+      s_deferred_op = op;
+      // Freeze the draft and navigation until this foreground request starts.
+      show(WAITING);
+    }
     return;
   }
   s_refreshing = refresh;
@@ -135,7 +139,7 @@ static void request(int op) {
 
 static void refresh_latest(void *unused) {
   s_refresh_timer = app_timer_register(REFRESH_MS, refresh_latest, NULL);
-  if (s_screen == HISTORY && !s_pending && !s_voice_open && !s_check_send &&
+  if (s_screen == HISTORY && !s_pending && !s_voice_open && !s_check_send && !*s_draft &&
       !*s_history_cursor && s_choice == (s_count > 0 ? s_count - 1 : 0)) {
     send_request(OP_HISTORY, true);
   }
@@ -186,9 +190,17 @@ static void inbox(DictionaryIterator *in, void *unused) {
   if (op == 0) {
     // A phone restart or cache eviction can invalidate an opaque page token.
     if (s_pending == OP_LIST) s_list_cursor[0] = 0;
-    if (s_pending == OP_HISTORY) s_history_cursor[0] = 0;
+    if (s_pending == OP_HISTORY && !s_refreshing) s_history_cursor[0] = 0;
     const char *message = string(in, MESSAGE_KEY_Text);
-    fail(*message ? message : "The companion reported an error.");
+    if (s_pending == OP_SEND && *message) {
+      // The companion already warns about uncertain delivery.
+      snprintf(s_notice, sizeof(s_notice), "%s", message);
+      clear_pending();
+      s_scroll = 0;
+      show(ERROR);
+    } else {
+      fail(*message ? message : "The companion reported an error.");
+    }
     return;
   }
   if (op != s_pending) return;
@@ -654,6 +666,7 @@ static void select_click(ClickRecognizerRef recognizer, void *unused) {
       break;
     case READER:
       if (*s_reader_next) {
+        s_reader_at_bottom = false;
         strcpy(s_reader_cursor, s_reader_next);
         request(OP_READ);
       }
@@ -689,6 +702,7 @@ static void back_click(ClickRecognizerRef recognizer, void *unused) {
     case HISTORY:
       // Starting a fresh conversation may have invalidated list page tokens.
       s_list_cursor[0] = 0;
+      s_list_choice = 0;
       request(OP_LIST);
       break;
     case REVIEW: show(ACTIONS); break;
@@ -696,6 +710,12 @@ static void back_click(ClickRecognizerRef recognizer, void *unused) {
     case ACTIONS: show_history(); break;
     case ERROR:
     case WAITING: {
+      if (s_deferred_op) {
+        s_deferred_op = 0;
+        clear_pending();
+        show_history();
+        break;
+      }
       int op = s_last_op;
       clear_pending();
       if (op == OP_LIST) show(HOME);
@@ -704,6 +724,7 @@ static void back_click(ClickRecognizerRef recognizer, void *unused) {
         show_history();
       } else {
         s_list_cursor[0] = 0;
+        s_list_choice = 0;
         request(OP_LIST);
       }
       break;
