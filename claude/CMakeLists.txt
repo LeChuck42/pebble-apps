@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+find_package(PebbleSDK REQUIRED HINTS $ENV{PEBBLE_SDK})
+project(claude C)
+pebble_app(SOURCES src/c/main.c)
+pebble_js(SOURCES src/pkjs/pebble-js-app.js)

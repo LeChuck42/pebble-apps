@@ -6,6 +6,40 @@ Index/Pebble plugin that sends messages to existing Claude chats and Claude Code
 the same private, cookie-authenticated APIs as claude.ai. No desktop bridge or API key. The host
 must support `web_sign_in` and secure storage; iOS has not been live-tested.
 
+## Cyberdeck
+
+Install the Blinix PBW through the Pebble phone app and sign in from plugin settings.
+Open Claude on the Cyberdeck to browse Chats or Code. In a conversation, type on
+the hardware keyboard to fill the reply box. Backspace edits, Shift+Enter adds a
+line, and Enter sends. Hold Select for dictation if a paired phone supports it.
+
+In a conversation, Up and Down select a two-line preview. Select opens the full reply. Keep scrolling
+up at the oldest visible message to load earlier history automatically. The latest
+messages refresh every 10 seconds while you are viewing the bottom of the chat.
+Hold Select in a conversation to open actions, including dictation and older messages.
+Very long replies open in pages. Select advances a page and holding Select goes back a page.
+
+### Linux plugin settings
+
+Run `coreapp-settings claude` on the Cyberdeck's Linux console. From a checkout, use
+`node tools/linux-settings/cli.cjs claude`. The terminal menu calls the plugin's existing
+settings handlers. It supports sign-in, organization, default destination, Claude Code
+computer, nicknames, and sign-out. For initial Linux sign-in, use Claude's browser login
+and provide the session key at the hidden prompt. Linux keeps its settings in
+`~/.local/state/coreapp-for-linux/claude` (or under `XDG_STATE_HOME`).
+
+The native Pebble UI uses the phone instance:
+
+1. Pair the Cyberdeck in the Pebble phone app.
+2. Open the Blinix Claude PBW with the Pebble app to sideload it.
+3. In Pebble, go to **Apps → Claude → Plugin settings** and choose **Connect Claude**.
+4. Complete the Claude sign-in that opens on the phone. If prompted, select an organization.
+5. Open Claude on the Cyberdeck and select **Chats** or **Claude Code**.
+
+Linux has its own plugin instance. You can inspect its sign-in state with
+`coreapp-settings claude status`. The terminal menu accepts a session key from a
+separate browser sign-in, entered locally at its hidden prompt.
+
 ## Setup
 
 1. Run `pebble build` in `claude/`, then `pebble install --phone <ip>` (or sideload

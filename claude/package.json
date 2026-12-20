@@ -23,6 +23,10 @@
         },
         "reason": "To send your messages to Claude",
         "required": true
+      },
+      {
+        "name": "WatchMicrophone",
+        "reason": "Dictate replies to Claude"
       }
     ],
     "plugin": {
@@ -71,7 +75,7 @@
       "actions": [
         {
           "name": "send_to_agent",
-          "description": "Send a message to one of the user's Claude chats: a regular Claude conversation or a Claude Code session. chat_id is an instanceId from agent/chats, a nickname, or part of a title, to send there; \"new task\" starts a new Claude Code session on the environment chosen in settings, with the message as its first prompt; \"new\" starts a new regular Claude chat; omit it to follow settings (a new Claude chat or the default chat). When the user names a chat or session (\"tell the chat app session to ...\"), put that name in chat_id and only the request in message. Returns a receipt, not Claude's answer. Do not automatically retry an uncertain delivery or conflict. When Claude Duet is selected in settings, omitted chat_id sends to its main conversation; \"duet\" or \"duet:main\" also targets it. Duet must be selected in settings before use.",
+          "description": "Send a message to one of the user's Claude chats: a regular Claude conversation or a Claude Code session. chat_id is an instanceId from agent/chats, a nickname, or part of a title, to send there; \"new task\" starts a new Claude Code session on the environment chosen in settings, with the message as its first prompt; \"new\" starts a new regular Claude chat; omit it to follow settings (a new Claude chat or the default chat). Returns a receipt, not Claude's answer. Do not automatically retry an uncertain delivery or conflict. When Claude Duet is selected in settings, omitted chat_id sends to its main conversation; \"duet\" or \"duet:main\" also targets it. Duet must be selected in settings before use.",
           "parameters": {
             "type": "object",
             "properties": {
@@ -100,10 +104,98 @@
           "destructive": false,
           "requiresConfirmation": false,
           "callerPermissions": []
+        },
+        {
+          "name": "read_conversations",
+          "description": "List Claude chats or Code sessions, or read a conversation.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": [
+                  "chat",
+                  "code"
+                ]
+              },
+              "session_id": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          "callerPermissions": [
+            "ClaudeHistory"
+          ]
+        },
+        {
+          "name": "reply_to_conversation",
+          "description": "Send a confirmed reply to an exact Claude conversation.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 800
+              }
+            },
+            "required": [
+              "session_id",
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          "callerPermissions": [
+            "ClaudeReply"
+          ]
+        }
+      ],
+      "definesPermissions": [
+        {
+          "name": "ClaudeHistory",
+          "kind": "read",
+          "label": "Read your Claude chats and Code sessions"
+        },
+        {
+          "name": "ClaudeReply",
+          "kind": "write",
+          "label": "Reply in your Claude chats and Code sessions"
         }
       ]
     },
     "configPage": "src/config.html",
-    "projectType": "plugin"
+    "manifestVersion": 2,
+    "targetPlatforms": [
+      "blinix"
+    ],
+    "resources": {
+      "media": []
+    },
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "Req",
+      "Op",
+      "Kind",
+      "Id",
+      "Cursor",
+      "Text",
+      "Title",
+      "State",
+      "Index",
+      "Total",
+      "Next",
+      "Prev"
+    ]
   }
 }
