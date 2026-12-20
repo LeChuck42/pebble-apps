@@ -1058,3 +1058,71 @@ test('several nicknames containing the name still refuse rather than pick the ne
   assert.match(r.message, /More than one Codex chat nickname matches "work"/);
   assert.equal((await f.run('send_to_agent', { message: 'go', chat_id: 'Codex work two session' })).text, 'Sent to Codex session "Index feed polish" on taz-runner.');
 });
+
+test('a browser sign-in survives a plugin restart and discovers a Business Dot', async () => {
+  const storage = new Map();
+  const routes = {
+    'POST https://auth.openai.com/api/accounts/deviceauth/usercode': () => json(200, {device_auth_id:'dev', user_code:'test-code'}),
+    'POST https://auth.openai.com/api/accounts/deviceauth/token': () => json(200, {authorization_code:'grant', code_verifier:'verifier'}),
+    'POST https://auth.openai.com/oauth/token': () => json(200, {refresh_token:'refresh', access_token:jwt({
+      exp: NOW / 1000 + 3600,
+      'https://api.openai.com/auth': {chatgpt_account_id:ACCOUNT, chatgpt_user_id:'user-1', chatgpt_account_user_id:'workspace-member'}
+    })}),
+    'GET https://chatgpt.com/backend-api/tbo/primary': () => json(200, {selection:{thread_id:'t-1',aeon_id:'dot',messaging_room_id:'room-1',available:true}}),
+    'GET https://chatgpt.com/backend-api/tbo/by-thread/t-1': () => json(200, {status:'active',id:'dot',messaging_room_id:'room-1'}),
+    'GET https://chatgpt.com/backend-api/messaging/rooms/room-1': () => json(200, {
+      type:'DM',app_source:'chatgpt:messaging',id:'room-1',aeon_id:'dot',
+      members:[{aeon_id:'dot',account_user_id:'dot-member'},{account_user_id:'workspace-member'}]
+    })
+  };
+  const first = fixture({storage, routes});
+  const begun = await first.configure({type:'device_begin'});
+  const second = fixture({storage, routes});
+  const resumed = await second.configure({type:'device_resume'});
+  assert.deepEqual({...resumed}, {...begun});
+  await second.configure({type:'device_cancel',code:resumed.code});
+  await assert.rejects(first.configure({type:'device_poll'}), /took too long/);
+  await first.configure({type:'device_begin'});
+  const result = await second.configure({type:'device_poll',code:begun.code});
+  assert.equal(result.dots.configured,true);
+  assert.equal((await second.configure({type:'device_resume'})).code,undefined);
+});
+
+test('delayed renewal does not overwrite a fresh sign-in to the same account', async () => {
+  let release, started;
+  const refreshing = new Promise(resolve => { started = resolve; });
+  const key = 'chatgpt.codex.session.v1';
+  const storage = new Map([[key, JSON.stringify({account:ACCOUNT, user:'user-1', expiresAt:NOW, refreshToken:'old'})]]);
+  const bg = fixture({storage, routes:{
+    'POST https://auth.openai.com/oauth/token': () => new Promise(resolve => {
+      release = () => resolve(json(200,{access_token:accessToken(),refresh_token:'rotated'}));
+      started();
+    })
+  }});
+  const read = bg.agentChats();
+  await refreshing;
+  await fixture({storage}).signIn();
+  release();
+  await read;
+  assert.equal(JSON.parse(storage.get(key)).sessionToken,'session-2');
+});
+
+test('cancelling while the browser exchange is in flight prevents a late sign-in', async () => {
+  let release, started;
+  const exchanging = new Promise(resolve => { started = resolve; });
+  const f = fixture({routes:{
+    'POST https://auth.openai.com/api/accounts/deviceauth/usercode': () => json(200,{device_auth_id:'dev',user_code:'code'}),
+    'POST https://auth.openai.com/api/accounts/deviceauth/token': () => json(200,{authorization_code:'grant',code_verifier:'verifier'}),
+    'POST https://auth.openai.com/oauth/token': () => new Promise(resolve => {
+      release = () => resolve(json(200,{access_token:accessToken(),refresh_token:'refresh'}));
+      started();
+    })
+  }});
+  const {code} = await f.configure({type:'device_begin'});
+  const poll = f.configure({type:'device_poll',code});
+  await exchanging;
+  await f.configure({type:'device_cancel',code});
+  release();
+  await assert.rejects(poll, /expired/);
+  assert.equal((await f.configure({type:'status'})).codex.signedIn,false);
+});
