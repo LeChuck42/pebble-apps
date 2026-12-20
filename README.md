@@ -54,6 +54,7 @@ Each plugin has `src/icon.svg`: one 1.6px line on a 24×24 grid, round caps, no 
 | `google-tasks-keep` | Google Tasks & Keep |
 | `googlehome` | Google Home (watchapp) |
 | `grok-bot` | Grok Bot |
+| `homeassistant` | Home Assistant |
 | `hue` | Hue |
 | `image` | Image |
 | `location-sharing` | Location Sharing |
