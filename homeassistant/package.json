@@ -859,10 +859,6 @@
               }
             ]
           },
-          "targets": [
-            "home/device/setpoint",
-            "home/device/thermostat_mode"
-          ],
           "callerPermissions": [
             "HomeControl"
           ]

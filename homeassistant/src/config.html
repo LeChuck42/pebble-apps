@@ -68,6 +68,7 @@
   async function showAreas() {
     var result = await send({ type: 'areas' });
     $('areas').innerHTML = '';
+    if (result.error) { say($('status').textContent + '\n' + result.error); return; }
     (result.areas || []).forEach(function (area) {
       var li = document.createElement('li');
       var name = document.createElement('span');
@@ -88,7 +89,7 @@
     });
   }
 
-  async function refresh() {
+  async function refresh(keepStatus) {
     var status = await send({ type: 'status' });
     if (status.error) { say(status.error); return; }
     $('local').value = status.localUrl || '';
@@ -105,7 +106,7 @@
       $('areas').innerHTML = '';
       return;
     }
-    say(['Connected.'].concat(waiting).join('\n'));
+    if (!keepStatus) say(['Connected.'].concat(waiting).join('\n'));
     showAreas();
   }
 
@@ -129,7 +130,7 @@
       if (!check.ok) lines.push('The ' + check.which + ' address did not answer: ' + check.error);
     });
     say(lines.join('\n'));
-    refresh();
+    await refresh(true);
   };
 
   $('forget').onclick = async function () {

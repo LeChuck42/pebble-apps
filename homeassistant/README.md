@@ -2,7 +2,7 @@
 
 The user's own Home Assistant: lights, rooms, switches, fans, covers, speakers, thermostats, locks, sensors (including door, window, motion and leak sensors), scenes, scripts and automations. Reads their state; turns things on and off, dims lights, sets colour, volume and temperature, locks and unlocks, and runs scenes, scripts and automations. It cannot add, change or delete anything in Home Assistant's configuration.
 
-In plugin settings, enter Home Assistant's local address, optionally a remote address for when you're away, and a long-lived access token (Home Assistant → your profile → Security). The plugin uses whichever address answered last and falls back to the other.
+In plugin settings, enter Home Assistant's local address, optionally a remote address for when you're away, and a long-lived access token (Home Assistant → your profile → Security). The plugin uses whichever address answered last and falls back to the other for reads. If a command loses its response, check the device before trying again.
 
 The remote address can be Home Assistant Cloud (`*.ui.nabu.casa`, allowed at install) or any other domain, such as DuckDNS, your own domain or Tailscale. The first time the plugin connects to a new domain, the request is refused and the Pebble app adds "Connect to <domain>" to the plugin's Permissions. Turn it on and press Connect again. Settings keep the address and token in the meantime. On app versions without `Pebble.permissions`, the plugin can't tell a refused permission from an unreachable server, so it mentions both. Home Assistant areas are rooms; switch one off in settings to hide it and everything in it.
 

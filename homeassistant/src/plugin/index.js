@@ -50,10 +50,10 @@ function saveState(next) {
 }
 
 /** A URL the user typed, as a base without a trailing slash, or null if it isn't one. */
-function normalizeUrl(text) {
+function normalizeUrl(text, remote) {
   var url = String(text || '').trim();
   if (!url) return null;
-  if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+  if (!/^https?:\/\//i.test(url)) url = (remote ? 'https://' : 'http://') + url;
   url = url.replace(/\/+$/, '');
   // Pasted from the browser while looking at a dashboard: keep just the origin.
   var origin = /^(https?:\/\/[^\/?#]+)/i.exec(url);
@@ -160,6 +160,7 @@ async function ha(path, method, body, overrides) {
   if (!urls.length) throw PluginError('AUTH_REQUIRED', 'Home Assistant is not set up. Add its address in plugin settings.');
   if (!accessToken) throw PluginError('AUTH_REQUIRED', 'No access token. Add one in plugin settings.');
 
+  var write = path.indexOf('/api/services/') === 0;
   var failures = [];
   for (var i = 0; i < urls.length; i++) {
     var response;
@@ -171,13 +172,12 @@ async function ha(path, method, body, overrides) {
       });
     } catch (e) {
       // A refused permission fails just like a dead network; find out which it was.
+      // The server may have executed the action before the connection dropped.
+      if (write) throw PluginError('PLUGIN_UNAVAILABLE', 'No confirmation from Home Assistant. Check the device before trying again.');
       failures.push(await unreachable(urls[i]));
       continue;
     }
-    if (!overrides) {
-      var which = urls[i] === current.remoteUrl && urls[i] !== current.localUrl ? 'remote' : 'local';
-      if (which !== current.preferred) saveState({ preferred: which });
-    }
+    if (!write && i + 1 < urls.length && [502, 503, 504].indexOf(response.status) !== -1) continue;
     if (response.status === 401 || response.status === 403) {
       throw PluginError('AUTH_REQUIRED', 'Home Assistant rejected the access token.');
     }
@@ -186,6 +186,10 @@ async function ha(path, method, body, overrides) {
       try { detail = (await response.text()).slice(0, 200); } catch (e) { /* none */ }
       throw PluginError(response.status === 400 ? 'INVALID_ARGS' : 'PLUGIN_UNAVAILABLE',
         'Home Assistant answered HTTP ' + response.status + (detail ? ': ' + detail : '') + '.');
+    }
+    if (!overrides) {
+      var which = urls[i] === current.remoteUrl && urls[i] !== current.localUrl ? 'remote' : 'local';
+      if (which !== current.preferred) saveState({ preferred: which });
     }
     var text = await response.text();
     try { return JSON.parse(text); } catch (e) { return text; }
@@ -206,13 +210,16 @@ var AREAS_TEMPLATE =
   '{% endfor %}' +
   '{{ ns.out | tojson }}';
 
-async function readAreas(overrides) {
+async function readAreas(allowMissing) {
   try {
-    var areas = await ha('/api/template', 'POST', { template: AREAS_TEMPLATE }, overrides);
+    var areas = await ha('/api/template', 'POST', { template: AREAS_TEMPLATE });
     if (typeof areas === 'string') areas = JSON.parse(areas);
-    return Array.isArray(areas) ? areas : [];
+    if (!Array.isArray(areas) || areas.some(function (a) {
+      return !a || !a.id || !Array.isArray(a.entities);
+    })) throw PluginError('PLUGIN_UNAVAILABLE', 'Could not read Home Assistant rooms.');
+    return areas;
   } catch (e) {
-    if (e.code === 'AUTH_REQUIRED') throw e;
+    if (!allowMissing || state().hidden.length || e.code === 'AUTH_REQUIRED') throw e;
     // Without areas everything still works, just with no rooms.
     console.warn('Reading areas failed: ' + e.message);
     return [];
@@ -243,15 +250,18 @@ var AUTOMATION_DOMAINS = ['scene', 'script', 'automation'];
  * with their entities, both with hidden areas left out.
  */
 async function snapshot() {
-  var results = await Promise.all([ha('/api/states'), readAreas()]);
+  var results = await Promise.all([ha('/api/states'), readAreas(true)]);
   var states = Array.isArray(results[0]) ? results[0] : [];
   var areas = results[1];
   var hidden = state().hidden;
 
+  if (hidden.some(function (id) { return !areas.some(function (area) { return area.id === id; }); })) {
+    throw PluginError('PLUGIN_UNAVAILABLE', 'Could not verify hidden rooms. Check the room list in settings.');
+  }
   var areaOf = {};
   areas.forEach(function (area) {
     (area.entities || []).forEach(function (id) {
-      if (!areaOf[id]) areaOf[id] = area;
+      if (!areaOf[id] || hidden.indexOf(area.id) !== -1) areaOf[id] = area;
     });
   });
 
@@ -452,7 +462,7 @@ function automationInstances(snap) {
         name: shortText(e.name),
         type: shortText(e.domain),
         // Scenes and scripts always run; an automation can be triggered even while disabled.
-        manually_runnable: flag(isOnline(e), 'Yes', 'No'),
+        manually_runnable: flag(e.state !== 'unavailable', 'Yes', 'No'),
       };
       if (e.domain === 'automation') properties.enabled = flag(e.state === 'on', 'On', 'Off');
       var last = Date.parse(e.attrs.last_triggered || (e.domain === 'scene' ? e.state : ''));
@@ -551,7 +561,7 @@ var TYPE_WORDS = {
   switch: 'switch', switches: 'switch', outlet: 'outlet', outlets: 'outlet', plug: 'outlet', plugs: 'outlet', socket: 'outlet',
   fan: 'fan', fans: 'fan',
   cover: 'cover', covers: 'cover', blind: 'cover', blinds: 'cover', shade: 'cover', shades: 'cover',
-  curtain: 'cover', curtains: 'cover', shutter: 'cover', shutters: 'cover', garage: 'cover', door: 'cover',
+  curtain: 'cover', curtains: 'cover', shutter: 'cover', shutters: 'cover',
   speaker: 'speaker', speakers: 'speaker', media_player: 'media_player', player: 'media_player', tv: 'tv', television: 'tv',
   thermostat: 'thermostat', climate: 'thermostat', heating: 'thermostat', ac: 'thermostat',
   lock: 'lock', locks: 'lock',
@@ -578,7 +588,11 @@ function byName(candidates, name) {
   var words = wanted.split(/\s+/);
   if (words.length > 1 && TYPE_WORDS[words[words.length - 1]]) {
     var kind = words.pop();
+    while (words.length && FILLER.indexOf(words[0]) !== -1) words.shift();
     var rest = words.join(' ');
+    if (!rest) return { matches: [], exact: false };
+    var named = candidates.filter(function (e) { return lower(e.name) === rest && typeMatches(e, kind); });
+    if (named.length) return { matches: named, exact: true };
     return {
       matches: candidates.filter(function (e) { return lower(e.name).indexOf(rest) !== -1 && typeMatches(e, kind); }),
       // "Desk lamp" names a kind, so it isn't narrowed further.
@@ -618,17 +632,11 @@ function resolve(snap, args, domains) {
   var capable = snap.entities.filter(function (e) { return domains.indexOf(e.domain) !== -1; });
   // Before anything else, so no other selector can widen it.
   if (LIGHT_ITEMS.indexOf(args.item) !== -1) capable = lightsOnly(capable);
-  var id = args.instanceId != null ? String(args.instanceId) : '';
+  var id = args.instanceId != null ? String(args.instanceId).trim() : '';
   var type = lower(args.type);
-  if (ALL_TYPES.indexOf(type) !== -1) type = '';
+  var allTypes = ALL_TYPES.indexOf(type) !== -1;
+  if (allTypes) type = '';
   var name = lower(args.name);
-  // "Turn on the lights" can arrive as a name rather than a type.
-  var kind = name && !type ? kindNamed(name) : null;
-  if (kind && !capable.some(function (e) { return lower(e.name) === name; })) {
-    type = kind;
-    name = '';
-  }
-
   if (id) {
     // "home" is home/home_lights' only instance: the home's lights, whatever item came with it.
     if (args.item === 'home_lights' || id === HOME_ID) return lightsOnly(capable);
@@ -642,7 +650,7 @@ function resolve(snap, args, domains) {
       snap.areas.filter(function (a) { return lower(a.name) === lower(id); })[0];
     if (area) {
       var inArea = capable.filter(function (e) { return e.areaId === area.id; });
-      if (args.item && args.item !== 'room_lights' && type) {
+      if (args.item !== 'room_lights' && type) {
         return inArea.filter(function (e) { return typeMatches(e, type); });
       }
       return lightsOnly(inArea);
@@ -660,7 +668,7 @@ function resolve(snap, args, domains) {
     room = name;
     name = '';
   }
-  if (!name && !room && !type && !args.type) {
+  if (!name && !room && !type && !allTypes) {
     throw PluginError('INVALID_ARGS', 'Say which device: give instanceId, or a name, room or type. For every light in the home, use type "light".');
   }
   var matches = capable;
@@ -670,7 +678,11 @@ function resolve(snap, args, domains) {
     matches = matches.filter(function (e) { return areas.some(function (a) { return a.id === e.areaId; }); });
   }
   if (type) matches = matches.filter(function (e) { return typeMatches(e, type); });
-  if (name) matches = byName(matches, name).matches;
+  // "Turn on the lights" can arrive as a name rather than a type.
+  var kind = name && kindNamed(name);
+  if (kind && !matches.some(function (e) { return lower(e.name) === name; })) {
+    matches = matches.filter(function (e) { return typeMatches(e, kind); });
+  } else if (name) matches = byName(matches, name).matches;
   if (!matches.length) throw PluginError('INVALID_ARGS', 'No devices matched.');
   return matches;
 }
@@ -716,10 +728,13 @@ function onOffService(on) {
   };
 }
 
+function numberArg(value) {
+  if (typeof value !== 'number' || !isFinite(value)) throw PluginError('INVALID_ARGS', 'Expected a number.');
+  return value;
+}
+
 function clamp(value, min, max) {
-  var n = Number(value);
-  if (!isFinite(n)) throw PluginError('INVALID_ARGS', 'Expected a number.');
-  return Math.max(min, Math.min(max, n));
+  return Math.max(min, Math.min(max, numberArg(value)));
 }
 
 function describe(entities) {
@@ -738,7 +753,8 @@ var ACTIONS = {
   set_on: {
     domains: SWITCHABLE,
     run: async function (targets, args) {
-      var on = !!args.on;
+      var on = args.on;
+      if (typeof on !== 'boolean') throw PluginError('INVALID_ARGS', 'Expected true or false for on.');
       return summary(on ? 'Turned on' : 'Turned off', targets, await call(byDomain(targets, onOffService(on))));
     },
   },
@@ -798,7 +814,8 @@ var ACTIONS = {
   set_muted: {
     domains: ['media_player'],
     run: async function (targets, args) {
-      var muted = !!args.muted;
+      var muted = args.muted;
+      if (typeof muted !== 'boolean') throw PluginError('INVALID_ARGS', 'Expected true or false for muted.');
       var result = await call(byDomain(targets, function () { return 'volume_mute'; }, { is_volume_muted: muted }));
       return summary(muted ? 'Muted' : 'Unmuted', targets, result);
     },
@@ -826,6 +843,8 @@ var ACTIONS = {
       var c = args.temperature_c;
       var f = args.temperature_f;
       if (c != null || f != null) {
+        if (c != null) numberArg(c);
+        if (f != null) numberArg(f);
         var unit = await temperatureUnit();
         var fahrenheit = unit.indexOf('F') !== -1;
         var target = c != null
@@ -868,7 +887,7 @@ var ACTIONS = {
         if (exact.length) targets = exact;
         if (targets.length > 1) {
           throw PluginError('INVALID_ARGS', 'That matches ' + targets.length + ' automations: ' +
-            targets.slice(0, 5).map(function (e) { return e.name; }).join(', ') + '. Which one?');
+            targets.slice(0, 5).map(function (e) { return e.name + ' (' + e.id + ')'; }).join(', ') + '. Which one?');
         }
       }
       var result = await call(byDomain(targets, function (domain) {
@@ -925,7 +944,7 @@ Pebble.registerConfigHandler(async function (message, respond) {
 
       case 'connect': {
         var localUrl = normalizeUrl(message.localUrl);
-        var remoteUrl = normalizeUrl(message.remoteUrl);
+        var remoteUrl = normalizeUrl(message.remoteUrl, true);
         if (!localUrl && !remoteUrl) {
           respond({ error: 'Enter the address of your Home Assistant.' });
           return;
@@ -987,6 +1006,10 @@ Pebble.registerConfigHandler(async function (message, respond) {
       case 'areas': {
         var areas = await readAreas();
         var hidden = state().hidden;
+        // A removed room must still be selectable to clear a stale exclusion.
+        hidden.forEach(function (id) {
+          if (!areas.some(function (area) { return area.id === id; })) areas.push({ id: id, name: id + ' (missing)' });
+        });
         respond({
           // Hidden areas are listed here, unlike everywhere else: this is where they come back.
           areas: areas.map(function (area) {

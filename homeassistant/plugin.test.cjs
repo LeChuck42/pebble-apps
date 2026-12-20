@@ -526,3 +526,62 @@ test('which permission an address needs, split as the app splits hosts', () => {
   };
   for (const [url, permission] of Object.entries(cases)) assert.strictEqual(permissionFor(url), permission, url);
 });
+
+test('reads can fail over but a lost service response never repeats a command', async () => {
+  const p = await connected();
+  const fetch = p.context.fetch;
+  p.context.fetch = async (url, init) => {
+    if (url.startsWith(LOCAL)) return { status: 502, ok: false };
+    return fetch(url, init);
+  };
+  assert.ok((await p.source('light')).ok);
+  assert.equal(p.context.state().preferred, 'remote');
+  p.context.fetch = async (url, init) => {
+    const response = await fetch(url, init);
+    if (url.includes('/api/services/')) throw new Error('lost response');
+    return response;
+  };
+  const result = await p.action('run_automation', { instanceId: 'automation.morning' });
+  assert.match(result.message, /Check the device/);
+  assert.equal(p.services().length, 1);
+});
+
+test('missing room data cannot make hidden devices visible or controllable', async () => {
+  const p = await connected();
+  await p.config({ type: 'setHidden', id: 'attic', hidden: true });
+  const fetch = p.context.fetch;
+  p.context.fetch = (url, init) => {
+    if (url.endsWith('/api/template')) throw new Error('offline');
+    return fetch(url, init);
+  };
+  assert.ok((await p.config({ type: 'areas' })).error);
+  assert.equal((await p.source('light')).ok, false);
+  assert.equal((await p.action('set_on', { type: 'light', on: false })).ok, false);
+  assert.equal(p.services().length, 0);
+});
+
+test('ambiguous names, blank selectors and invalid values never widen a command', async () => {
+  const p = await connected();
+  for (const [action, args] of [
+    ['unlock', { type: ' ' }], ['toggle', { name: 'garage' }], ['set_on', { name: 'door', on: true }],
+    ['set_on', { type: 'light', on: 'false' }], ['set_brightness', { type: 'light', percent: null }],
+    ['set_muted', { instanceId: 'media_player.kitchen' }], ['set_thermostat', { name: 'hall', temperature_c: '' }],
+  ]) assert.equal((await p.action(action, args)).code, 'INVALID_ARGS');
+  assert.equal(p.services().length, 0);
+  await p.action('set_on', { instanceId: 'living_room', type: 'cover', on: false });
+  assert.equal(p.services()[0].service, 'cover/close_cover');
+});
+
+test('room and type narrow names before matching, even when other rooms contain exact names', async () => {
+  const home = fakeHome();
+  home.states.push(entity('switch.lights', 'off', { friendly_name: 'Lights' }));
+  home.states.push(entity('scene.new', 'unknown'));
+  const p = await connected({home});
+  for (const args of [{name:'lights'}, {name:'all lights', type:'light'}]) {
+    await p.action('set_on', {...args, room:'living room', on:true});
+    assert.deepStrictEqual(p.services().at(-1).body.entity_id, ['light.sofa','light.ceiling']);
+  }
+  const scenes = p.byId((await p.source('automation')).data.instances);
+  assert.ok(scenes['scene.new'].manually_runnable.boolean.value);
+  assert.equal(p.context.normalizeUrl('abc.ui.nabu.casa', true), REMOTE);
+});
