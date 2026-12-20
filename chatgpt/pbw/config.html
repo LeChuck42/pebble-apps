@@ -255,7 +255,7 @@ async function pollDevice(mine) {
     });
     if (device !== mine) return;
     if (busy || document.hidden) continue;
-    const next = await Pebble.sendMessage('plugin', { type: 'device_poll' }).catch(() => ({ pending: true }));
+    const next = await Pebble.sendMessage('plugin', { type: 'device_poll', code: mine.code }).catch(() => ({ pending: true }));
     if (next.pending) continue;
     if (next.error) { if (device === mine) { showDevice(null); say(next.error); } return; }
     // Success wins over a cancel tapped meanwhile: the plugin already saved the sign-in.
@@ -286,18 +286,31 @@ $('browserSignin').onclick = () => run(async () => {
 $('deviceOpen').onclick = () => {
   if (!device) return;
   // Copy synchronously inside the tap, before run() disables inputs; bundled pages may lack navigator.clipboard.
-  $('deviceCode').select();
+  const mine = device, input = $('deviceCode');
+  input.focus();
+  input.select();
+  input.setSelectionRange(0, input.value.length);
   let copied = false;
   try { copied = document.execCommand('copy'); } catch (_) {}
-  if (!copied && navigator.clipboard) navigator.clipboard.writeText(device.code).catch(() => {});
   run(async () => {
-    const opened = await Pebble.openUrl(device.url);
-    if (!device) return;
+    if (!copied && navigator.clipboard) {
+      try { await navigator.clipboard.writeText(mine.code); copied = true; } catch (_) {}
+    }
+    if (device !== mine) return pollInFlight;
+    const opened = await Pebble.openUrl(mine.url);
+    if (device !== mine) return pollInFlight;
     const prefix = copied ? 'Code copied. ' : '';
     say(opened ? prefix + 'Waiting for approval in your browser…' : prefix + 'Open auth.openai.com/codex/device in your browser.');
   });
 };
-$('deviceCancel').onclick = () => { showDevice(null); say('Sign-in cancelled.'); };
+$('deviceCancel').onclick = () => run(async () => {
+  const mine = device;
+  if (!mine) return;
+  showDevice(null);
+  await send({ type: 'device_cancel', code: mine.code });
+  await pollInFlight;
+  if (!state || !state.codex.signedIn) say('Sign-in cancelled.');
+});
 $('signout').onclick = () => run(async () => {
   chats = []; envs = [];
   render(await send({ type: 'disconnect' }));
@@ -343,6 +356,10 @@ Pebble.addEventListener('ready', event => {
     try { render(await send({ type: 'status' })); }
     catch (e) { $('account').open = true; $('signedOut').hidden = false; throw e; }
     say('');
+    if (!state.codex.signedIn && !device) {
+      const pending = await send({ type: 'device_resume' });
+      if (pending.code) showDevice(pending);
+    }
     await load();
   });
 });

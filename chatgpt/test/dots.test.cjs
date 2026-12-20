@@ -171,6 +171,7 @@ test('renewal that changes account identity requires signing in again', async ()
     ? first(init)
     : json(200, { accessToken: token({ user: 'someone-else', exp: 2e9 }), sessionToken: 's' }));
   await assert.rejects(() => f.connect(), /sign-in expired/);
+  assert.ok(!f.storage.has(AUTH_KEY));
   assert.ok(!f.storage.has(DOT_KEY));
 });
 
@@ -385,4 +386,12 @@ test('signing in to another account drops the old account\'s Dot and paired comp
   assert.match(after.dotError, /did not match/);
   assert.ok(!f.storage.has(DOT_KEY));
   assert.ok(!f.storage.has('chatgpt.codex.remote.v1'));
+});
+
+test('a Dot-only rejection after successful renewal keeps the settings and account in sync', async () => {
+  const f = fixture({ routes: { 'GET /tbo/primary': () => json(401, {}) } });
+  const result = await f.connect();
+  assert.match(result.dotError, /sign-in expired/);
+  assert.equal(result.configured, false);
+  assert.equal((await f.config({type:'status'})).codex.signedIn, true);
 });

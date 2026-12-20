@@ -117,7 +117,12 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
       await dots.connect();
       return status();
     } catch (error) {
-      if (error.code === 'AUTH_REQUIRED') throw error;
+      if (error.code === 'AUTH_REQUIRED' && !error.status) {
+        // A failed renewal invalidates this sign-in. A Dot-only 401 can leave chats usable.
+        var latest = await auth.load();
+        if (latest && latest.accessToken === after.accessToken) await auth.signOut();
+        throw error;
+      }
       return Object.assign(await status(), { dotError: safeError(error).message });
     }
   }
@@ -133,7 +138,11 @@ function createPlugin(storage, fetch, now, WebSocketImpl) {
       case 'device_begin':
         return auth.beginDevice();
       case 'device_poll':
-        return connect(auth.pollDevice);
+        return connect(function () { return auth.pollDevice(message.code); });
+      case 'device_cancel':
+        return auth.cancelDevice(message.code);
+      case 'device_resume':
+        return auth.resumeDevice();
       case 'codex_enroll_begin':
         return auth.beginEnroll(message.entropy);
       case 'codex_enroll_finish': {

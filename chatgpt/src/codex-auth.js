@@ -16,6 +16,7 @@ var AUTH_KEY = 'chatgpt.codex.session.v1';
 var DOT_KEY = 'chatgpt-dots.connection.v1';
 var PENDING_KEY = 'chatgpt.codex.pending.v1';
 var PENDING_TTL_MS = 30 * 60 * 1000;
+var DEVICE_KEY = 'chatgpt.codex.device.v1';
 var DEVICE_TTL_MS = 15 * 60 * 1000;
 var RENEW_BEFORE_MS = 5 * 60 * 1000;
 // Settings-page entropy, split into a PKCE verifier, an OAuth state and the device-key seed.
@@ -59,7 +60,6 @@ function accountOf(accessToken) {
 function createCodexAuth(storage, fetch, now) {
   // Concurrent calls in one session share one renewal instead of each rotating the session token.
   var renewing = null;
-  var pendingDevice = null;
 
   /** The saved session; a v0.3 Dot's own copy is adopted when it is the more recently renewed, then dropped. */
   async function load() {
@@ -107,8 +107,29 @@ function createCodexAuth(storage, fetch, now) {
     return signedIn;
   }
 
+  // The plugin can restart while the user is approving sign-in in the browser.
+  async function pendingDevice() {
+    var raw = await storage.getItem(DEVICE_KEY);
+    if (!raw) return null;
+    var pending = JSON.parse(raw);
+    if (now() - pending.at < DEVICE_TTL_MS) return pending;
+    await storage.removeItem(DEVICE_KEY);
+    return null;
+  }
+
+  async function cancelDevice(code) {
+    var pending = await pendingDevice();
+    if (pending && pending.code === code) await storage.removeItem(DEVICE_KEY);
+    return {};
+  }
+
+  async function resumeDevice() {
+    var pending = await pendingDevice();
+    return pending ? { code: pending.code, url: ISSUER + '/codex/device', interval: pending.interval } : {};
+  }
+
   async function save(state) {
-    pendingDevice = null;
+    await storage.removeItem(DEVICE_KEY);
     await storage.setItem(AUTH_KEY, JSON.stringify(state));
     console.log('ChatGPT signed in, plan ' + util.planOf(state.accessToken));
     return state;
@@ -126,15 +147,16 @@ function createCodexAuth(storage, fetch, now) {
       throw PluginError('PLUGIN_UNAVAILABLE', 'OpenAI did not start a sign-in (HTTP ' + response.status + '). Try again shortly.');
     }
     var interval = Math.max(5, Number(body.interval) || 5);
-    pendingDevice = { id: body.device_auth_id, code: body.user_code, at: now() };
-    return { code: body.user_code, url: ISSUER + '/codex/device', interval: interval };
+    await storage.setItem(DEVICE_KEY, JSON.stringify({
+      id: body.device_auth_id, code: body.user_code, at: now(), interval: interval,
+    }));
+    return resumeDevice();
   }
 
   /** One check on the device sign-in: null until approved in the browser, then signed in. */
-  async function pollDevice() {
-    var pending = pendingDevice;
-    if (!pending || now() - pending.at >= DEVICE_TTL_MS) {
-      pendingDevice = null;
+  async function pollDevice(code) {
+    var pending = await pendingDevice();
+    if (!pending || (code && pending.code !== code)) {
       throw PluginError('AUTH_REQUIRED', 'That sign-in took too long. Start signing in again.');
     }
     var response;
@@ -145,7 +167,10 @@ function createCodexAuth(storage, fetch, now) {
         body: JSON.stringify({ device_auth_id: pending.id, user_code: pending.code }),
       });
     } catch (error) {
-      if (error && error.name === 'NotAllowedError') throw error;
+      if (error && error.name === 'NotAllowedError') {
+        await cancelDevice(pending.code);
+        throw error;
+      }
       // A poll dropped while the app was in the background counts as still waiting.
       return null;
     }
@@ -154,14 +179,22 @@ function createCodexAuth(storage, fetch, now) {
       return null;
     }
     var grant = response.status === 200 ? await response.json().catch(function () { return null; }) : null;
-    pendingDevice = null;
-    if (!grant || !validToken(grant.authorization_code) || !validToken(grant.code_verifier)) throw authRequired();
-    return save(await token({
-      grant_type: 'authorization_code',
-      code: grant.authorization_code,
-      code_verifier: grant.code_verifier,
-      redirect_uri: ISSUER + '/deviceauth/callback',
-    }));
+    var state;
+    try {
+      if (!grant || !validToken(grant.authorization_code) || !validToken(grant.code_verifier)) throw authRequired();
+      state = await token({
+        grant_type: 'authorization_code',
+        code: grant.authorization_code,
+        code_verifier: grant.code_verifier,
+        redirect_uri: ISSUER + '/deviceauth/callback',
+      });
+    } catch (error) {
+      await cancelDevice(pending.code);
+      throw error;
+    }
+    var active = await pendingDevice();
+    if (!active || pending.id !== active.id) throw authRequired();
+    return save(state);
   }
 
   async function connect(sessionToken) {
@@ -191,6 +224,10 @@ function createCodexAuth(storage, fetch, now) {
         if (renewed.account !== state.account || renewed.user !== state.user) throw authRequired();
         var latest = await load();
         if (!latest || latest.account !== state.account || latest.user !== state.user) throw authRequired();
+        if (latest.refreshToken !== state.refreshToken || latest.sessionToken !== state.sessionToken) {
+          if (latest.expiresAt <= now()) throw authRequired();
+          return latest;
+        }
         await storage.setItem(AUTH_KEY, JSON.stringify(renewed));
         return renewed;
       })().finally(function () { renewing = null; });
@@ -265,13 +302,14 @@ function createCodexAuth(storage, fetch, now) {
   }
 
   async function signOut() {
-    pendingDevice = null;
+    await storage.removeItem(DEVICE_KEY);
     await storage.removeItem(AUTH_KEY);
     await storage.removeItem(PENDING_KEY);
   }
 
   return {
     load: load, connect: connect, beginDevice: beginDevice, pollDevice: pollDevice,
+    cancelDevice: cancelDevice, resumeDevice: resumeDevice,
     current: current, renew: renew, beginEnroll: beginEnroll, finishEnroll: finishEnroll, signOut: signOut,
   };
 }

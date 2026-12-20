@@ -1,5 +1,6 @@
 ## 0.5.6
 
+- Recognize a Business workspace Dot when the room uses your workspace member ID.
 - Added **Sign in with browser** under Account for passkeys and other logins that don't work in the in-app window (needs the `auth.openai.com` permission and device code login enabled in ChatGPT's Security settings).
 
 ## 0.5.5
