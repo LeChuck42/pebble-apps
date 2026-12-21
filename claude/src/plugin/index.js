@@ -21,7 +21,7 @@ var LOG_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 var LOG_PREFIX_ID = /\b(?:chan|cse|session|cmsg|env|org|toolu|msg|req)_[A-Za-z0-9_-]+/gi;
 var LOG_SECRET = /sessionKey=[^\s;,'"]+|\bsk-ant-[A-Za-z0-9_-]+/gi;
 var LOG_CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
-var TRUSTED_DEVICE_MSG = 'Claude blocked this send. It accepts Duet and Code messages only from trusted devices, and this plugin cannot be added as one. Claude chats still work: pick "New Claude chat" under Hold to speak in Claude plugin settings.';
+var TRUSTED_DEVICE_MSG = 'Claude blocked this send. If Claude requires trusted devices for this destination, Index cannot send there. Check access in Claude or choose "New Claude chat" under Hold to speak.';
 // Reads for a just-posted chat turn while its reply streams. Claude saved one ~2.4 s after the POST
 // (November 18, 2026); plugins have no timers, so back-to-back reads are bounded by time and count.
 var TURN_WAIT_MS = 12000, TURN_READS = 40, ACTION_BUDGET_MS = 17000;
@@ -152,6 +152,14 @@ async function readErrorInfo(response, cookie) {
   var message = cleanLog((err && err.message) || (typeof (obj && obj.error) === 'string' && obj.error) ||
     (obj && (obj.message || obj.detail)), 200, true, cookie);
   return { cf: cf, contentType: contentType, hasJson: !!obj, isCloudflare: !!cf || isHtml, errType: errType, errCode: errCode, message: message };
+}
+// Only expose machine-readable labels in recordings and settings. Free text can echo prompts.
+function conflictReason(info) {
+  var labels = [info.errType, info.errCode].filter(function (value, i, all) {
+    return value && value !== 'error' && all.indexOf(value) === i &&
+      /^[a-z][a-z_]{1,47}$/.test(value) && !/^(chan|cse|cmsg|env|toolu|msg|req)_/.test(value);
+  });
+  return labels.join('/') || 'no error code';
 }
 function isToolDisabled(enabledMap, enabledKey, serverUuid) {
   if (!enabledMap) return false;
@@ -309,11 +317,11 @@ function createService(storage, fetch, now) {
     var selected = defaultChat(state);
     return state ? { configured: true, organizations: state.organizations, organization: state.org, kind: chosenKind(state), mode: mode(state),
       environment: state.environment || null, nicknames: nicknames(state),
-      duetBlocked: !!state.duetBlocked, trustedDevices: orgTrustedDevices(state),
+      lastConflict: state.lastConflict || null, duetBlocked: !!state.duetBlocked, trustedDevices: orgTrustedDevices(state),
       selected: selected ? Object.assign({}, selected, { nickname: nickname(state, selected.session_id) }) : null } : { configured: false };
   }
   // A failed POST is reported as uncertain delivery unless the caller says the request sent nothing.
-  async function call(state, method, path, body, deliversMessage) {
+  async function call(state, method, path, body, deliversMessage, onRefusal) {
     var risky = deliversMessage === undefined ? method === 'POST' : deliversMessage;
     var headers = { Cookie: 'sessionKey=' + state.cookie, Accept: 'application/json',
       'Content-Type': 'application/json; charset=utf-8', Origin: ORIGIN, Referer: ORIGIN + '/' };
@@ -345,6 +353,7 @@ function createService(storage, fetch, now) {
     if (response.status < 200 || response.status >= 300) console.error('Claude ' + method + ' ' + route + ': HTTP ' + response.status);
     if (response.status === 401) throw PluginError('AUTH_REQUIRED', 'Claude sign-in expired. Sign in again in settings.');
     if (response.status === 403 || response.status === 409) {
+      if (onRefusal) onRefusal(); // Stop delivery polling before awaiting the error body.
       // Scrubbed reason for bug reports (MOB-18201, MOB-18394): ids, control chars and HTML are never logged.
       var info = {};
       try {
@@ -360,6 +369,13 @@ function createService(storage, fetch, now) {
           : 'Claude blocked this request. Open Claude to check sign-in, browser verification, or organization access.');
         if (isCodePost) denied.trustedDeviceBlocked = true;
         throw denied;
+      }
+      if (method === 'POST' && path.endsWith('/completion')) {
+        var reason = conflictReason(info);
+        var conflict = PluginError('PLUGIN_UNAVAILABLE', 'Claude chat conflict (HTTP 409, ' + reason +
+          '). Check the chat in Claude before resending. For a separate conversation, say “Claude, new chat …”. Please do not automatically retry.');
+        conflict.chatConflictReason = reason;
+        throw conflict;
       }
       throw PluginError('PLUGIN_UNAVAILABLE', 'Claude reported a session conflict (HTTP 409). Read the session to check its current state before sending again; do not automatically retry.');
     }
@@ -556,7 +572,7 @@ function createService(storage, fetch, now) {
         try { channel = await duetProject(state); }
         catch (_) { return { available: false }; }
         // Duet stays opt-in: new setups default to New Claude chat, and device_protected warns before sending.
-        return { available: true, deviceProtected: channel.device_protected === true };
+        return { available: true, deviceProtected: typeof channel.device_protected === 'boolean' ? channel.device_protected : null };
       }
       case 'connect': {
         if (!validCookie(message.session_key)) throw invalid('Claude sign-in did not return a valid session.');
@@ -589,6 +605,7 @@ function createService(storage, fetch, now) {
         state.selected = null;
         state.environment = null;
         delete state.duetBlocked;
+        delete state.lastConflict;
         if (state.kind === 'duet') { state.kind = 'claude'; state.mode = 'new_chat'; }
         await save(state);
         return status(state);
@@ -706,20 +723,36 @@ function createService(storage, fetch, now) {
     (Array.isArray(data.chat_messages) ? data.chat_messages : []).forEach(function (m) { if (m) known[m.uuid] = true; });
     // CoreApp's fetch resolves only after Claude's whole reply has streamed, which a long turn makes
     // outlast the host's 20 s action limit, so the chat is read for the saved turn meanwhile.
-    var posted = call(state, 'POST', orgPath(state) + '/chat_conversations/' + chatId + '/completion', body);
-    var reply = posted.then(function (response) { return response.text(); }), settled = false, failed = false;
+    var failed = false;
+    var posted = call(state, 'POST', orgPath(state) + '/chat_conversations/' + chatId + '/completion', body,
+      true, function () { failed = true; });
+    var reply = posted.then(function (response) { return response.text(); }), settled = false;
     posted.catch(function () { failed = true; });
     reply.then(function () { settled = true; }, function () { settled = true; });
     try {
       // ponytail: back-to-back reads (~3/s on a phone) since plugins have no timers; space them if the host adds one.
       var until = Math.min(now() + TURN_WAIT_MS, deadline);
-      for (var reads = 0; reads < TURN_READS && !settled && now() < until; reads++) {
+      for (var reads = 0; reads < TURN_READS && !settled && !failed && now() < until; reads++) {
         var saved = await savedTurn(state, chatId, parent, id, text, known);
         if (failed) break; // A refused POST is reported as before, whatever a read showed.
         if (saved) return saved;
       }
     } catch (_) { /* A failed read (a rate limit included) stops reading; the reply decides. */ }
-    await posted;
+    try { await posted; }
+    catch (error) {
+      // Record diagnostics only after the POST has rejected, so a polling read cannot mask it.
+      if (error.chatConflictReason) {
+        try {
+          var latest = await load();
+          if (latest && latest.cookie === state.cookie && latest.org === state.org) {
+            latest.lastConflict = 'Claude HTTP 409 · ' + (parent === ROOT_MESSAGE ? 'first turn' : 'follow-up') +
+              ' · ' + error.chatConflictReason + ' · ' + new Date(now()).toISOString();
+            await save(latest);
+          }
+        } catch (_) { /* Keep the conflict visible even if storage is unavailable. */ }
+      }
+      throw error;
+    }
     var accepted = false;
     try {
       var serverId = completionReceipt(await reply, assistantId, id);
@@ -780,6 +813,8 @@ function createService(storage, fetch, now) {
         message_id: messageId, url: ORIGIN + '/chat/' + chat.uuid,
         semanticResult: messageSent('Claude', 'chat:' + chat.uuid, text) };
     }
+    // Connector discovery can take seconds. Read the current branch after it finishes.
+    var existingTools = ref.kind === 'chat' ? await fetchToolsData(state) : null;
     var data = await detail(state, ref), id = requestId();
     if (ref.kind === 'duet') {
       var response;
@@ -809,7 +844,6 @@ function createService(storage, fetch, now) {
       var empty = Array.isArray(data.chat_messages) && data.chat_messages.length === 0;
       var branch = empty ? null : chatBranch(data);
       if (data.is_streaming || (branch && branch.messages[branch.messages.length - 1].sender !== 'assistant')) throw invalid('Wait for Claude to finish the current reply before sending.');
-      var existingTools = await fetchToolsData(state);
       id = await completeChat(state, ref.id, data, branch ? branch.leaf : ROOT_MESSAGE, text, existingTools, deadline);
     }
     var title = (ref.kind === 'chat' ? data.name : data.title) || 'Untitled';

@@ -153,7 +153,10 @@ test('a reply still streaming is confirmed by the saved turn, not by waiting for
 test('a refused POST and a turn that predates the send never count as the saved turn',async()=>{
   const said=t=>[{type:'text',text:t}],OLD='01a1ecce-ffc0-7c9e-b357-5d36760b6282';
   // Rejected while a read shows a matching turn: the rejection wins.
-  const f=fixture({['POST '+POST]:()=>json({},409)});await f.connect();let reads=0;
+  const f=fixture({['POST '+POST]:()=>({status:409,json:async()=>{
+    await new Promise(resolve=>setImmediate(resolve));
+    return {};
+  }})});await f.connect();let reads=0;
   f.routes['GET '+DETAIL]=()=>++reads<2?json(chat()):json({...chat(),chat_messages:[...chat().chat_messages,{uuid:OLD,sender:'human',text:'',content:said('hello 世界 ⌚'),parent_message_uuid:LEAF}]});
   assert.match((await sendChat(f)).message,/conflict/i);
   // The same turn already there before sending (an older branch) is not this send's: uncertain, one POST.
@@ -239,12 +242,42 @@ test('old connection state keeps sign-in and default; nicknames stay organizatio
   await f.config({type:'organization',id:ORG});
   assert.equal((await f.config({type:'list',kind:'chat'})).sessions[0].nickname,'personal');
 });
+test('existing chat reads the branch after tool discovery and stops if a reply has started',async()=>{
+  let streaming=false;
+  const f=fixture({
+    ['GET '+MCP_SERVERS]:()=>{streaming=true;return json([]);},
+    ['GET '+DETAIL]:()=>json({...chat(),is_streaming:streaming}),
+  });
+  await f.connect();
+  assert.match((await sendChat(f)).message,/Wait for Claude/);
+  assert.equal(posts(f).length,0);
+});
+test('conflict reports exclude free text and identifiers and stay within the selected organization',async()=>{
+  const f=fixture({
+    'GET /api/organizations':()=>json([{uuid:ORG,name:'A'},{uuid:OTHER,name:'B'}]),
+    ['POST '+POST]:()=>json({error:{code:'req_private',type:'secret-cookie',message:'private prompt'}},409),
+  });
+  await f.connect();await f.config({type:'organization',id:ORG});
+  const r=await sendChat(f);
+  const report=(await f.config({type:'status'})).lastConflict;
+  assert.match(report,/no error code/);
+  assert.doesNotMatch(report+r.message,/private|secret-cookie/);
+  assert.equal((await f.config({type:'organization',id:OTHER})).lastConflict,null);
+  await f.config({type:'organization',id:ORG});
+  f.sandbox.Pebble.secureStorage.setItem=async()=>{throw new Error('disk full');};
+  assert.match((await sendChat(f)).message,/HTTP 409/);
+});
 test('409 reports conflict, logs scrubbed reason, and does not retry a send',async()=>{
   const headers=h=>({get:n=>h[n.toLowerCase()]??null});
   const f=fixture({['POST '+POST]:()=>({...json({type:'error',error:{type:'conflict_error',code:'pending_tool',message:'Busy on '+LEAF+' and toolu_abc123\nFORGED: line'}},409),
     headers:headers({'content-type':'application/json; charset=utf-8'})})});await f.connect();
   const r=await sendChat(f);assert.match(r.message,/conflict/i);assert.match(r.message,/do not automatically retry/i);assert.equal(posts(f).length,1);
   assert.ok(f.errors.includes('Claude /api/organizations/:id/chat_conversations/:id/completion HTTP 409: cf=none application/json conflict_error/pending_tool: Busy on :id and :id FORGED: line'),f.errors.join('\n'));
+  assert.match(r.message,/pending_tool/);
+  assert.match(r.message,/new chat/i);
+  const report=(await f.config({type:'status'})).lastConflict;
+  assert.match(report,/HTTP 409 · follow-up · conflict_error\/pending_tool · .*Z$/);
+  assert.doesNotMatch(r.message+report,/Busy|FORGED|toolu_|secret-cookie/);
   // Unreadable body still logs cleanly without altering the conflict error.
   const g=fixture({['POST '+POST]:()=>({status:409,headers:{},json:async()=>{throw new Error('bad');}})});await g.connect();
   assert.match((await sendChat(g)).message,/conflict/i);
@@ -471,6 +504,36 @@ test('Duet aliases route to main; switching away disables Duet and preserves reg
   assert.equal((await f.action('send_to_agent',{message:'test',chat_id:'duet:main'})).code,'INVALID_ARGS');
   assert.equal(posts(f).length,count);
 });
+test('MOB-18952: a protected Duet rejection leaves existing chat sends and conflicts independent',async()=>{
+  const duetPost='POST /v1/code/channels/'+CHANNEL+'/messages';
+  const f=duetFixture({[duetPost]:()=>json({error:{type:'permission_error',code:'untrusted_device'}},403)});
+  const send=()=>f.action('send_to_agent',{message:'test'});
+  await f.connect();
+  await useDefault(f);
+  await f.config({type:'select',session_id:'chat:'+CHAT});
+  assert.equal((await send()).ok,true);
+
+  await f.config({type:'kind',kind:'duet'});
+  f.routes['GET '+DUET]=()=>json({channel:{...duet(),device_protected:true}});
+  assert.equal((await f.config({type:'duet_available'})).deviceProtected,true);
+  assert.equal((await send()).code,'PERMISSION_DENIED');
+  assert.equal((await f.config({type:'status'})).duetBlocked,true);
+
+  await f.config({type:'kind',kind:'claude'});
+  assert.equal((await send()).ok,true);
+  // The mock keeps the chat leaf fixed. Only the new turn IDs should differ.
+  const chatBodies=posts(f).filter(c=>c.key==='POST '+POST).map(c=>{
+    const {turn_message_uuids,...body}=JSON.parse(c.init.body);
+    return body;
+  });
+  assert.deepEqual(chatBodies[1],chatBodies[0]);
+
+  f.routes['POST '+POST]=()=>json({},409);
+  const conflict=await send();
+  assert.equal(conflict.code,'PLUGIN_UNAVAILABLE');
+  assert.match(conflict.message,/HTTP 409/);
+  assert.deepEqual(posts(f).map(c=>c.key),['POST '+POST,duetPost,'POST '+POST,'POST '+POST]);
+});
 test('Duet availability is checked before opt-in and every send without creating a project',async()=>{
   for(const channel of [null,{...duet(),id:'../bad'},{...duet(),template:'other'},{...duet(),archived_at:'now'},{...duet(),disabled_at:'now'},{...duet(),disabled_by_plan:true}]) {
     const f=duetFixture();await f.connect();
@@ -508,13 +571,16 @@ test('Duet detection leaves new setups on New Claude chat and reports deviceProt
   await f.connect();
   const before=JSON.stringify([...f.storage]);
   const first=await f.config({type:'duet_available'});
-  assert.equal(first.available,true);assert.equal(first.deviceProtected,false);assert.equal(first.status,undefined);
+  assert.equal(first.available,true);assert.equal(first.deviceProtected,null);assert.equal(first.status,undefined);
   assert.equal((await f.config({type:'status'})).kind,'claude');
   assert.equal((await f.config({type:'status'})).mode,'new_chat');
   assert.equal(JSON.stringify([...f.storage]),before);assert.equal(posts(f).length,0);
   f.routes['GET '+DUET]=()=>json({channel:{...duet(),device_protected:true}});
   const prot=await f.config({type:'duet_available'});
   assert.equal(prot.available,true);assert.equal(prot.deviceProtected,true);
+  f.routes['GET '+DUET]=()=>json({channel:{...duet(),device_protected:false}});
+  assert.equal((await f.config({type:'duet_available'})).deviceProtected,false);
+  f.routes['GET '+DUET]=()=>json({channel:{...duet(),device_protected:true}});
   // An existing Duet selection stays intact.
   await f.config({type:'kind',kind:'duet'});
   assert.equal((await f.config({type:'duet_available'})).deviceProtected,true);
@@ -879,4 +945,30 @@ test('organization trusted-devices setting and elevated Code sessions are expose
   assert.equal(refreshed.trustedDevices,true);
   assert.equal(refreshed.selected.session_id,'chat:'+CHAT);
   assert.equal((await up.config({type:'status'})).trustedDevices,true);
+});
+
+test('Duet settings distinguish current protection from a previous refusal and expose the conflict report',async()=>{
+  const html=readFileSync(path.join(__dirname,'../src/config.html'),'utf8');
+  const element=()=>({append(){},appendChild(){},replaceChildren(){}});
+  const nodes=Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(m=>[m[1],element()]));
+  let protection=true;
+  const page=vm.createContext({
+    document:{getElementById:id=>nodes[id],createElement:element,addEventListener(){}},
+    Option:class {},
+    Pebble:{addEventListener(){},sendMessage:async(_,m)=>m.type==='duet_available'
+      ? {available:true,deviceProtected:protection} : {sessions:[],environments:[]}},
+  });
+  vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1],page);
+  page.render({configured:true,organization:ORG,organizations:[],kind:'duet',duetBlocked:true,lastConflict:'Claude HTTP 409'});
+  await page.load(false);page.render();
+  assert.match(nodes.destWarning.textContent,/is on for this Duet conversation/);
+  assert.equal(nodes.conflictText.value,'Claude HTTP 409');
+  protection=false;
+  await page.load(false);page.render();
+  assert.equal(nodes.destWarning.hidden,true);
+  protection=null;
+  await page.load(false);page.render();
+  assert.match(nodes.destWarning.textContent,/previously blocked/);
+  page.render({configured:false});
+  assert.equal(nodes.conflictText.value,'');
 });

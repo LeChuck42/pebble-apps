@@ -1,3 +1,9 @@
+## 0.5.9
+
+- Clarify when trusted devices block Duet. A previous refusal no longer labels an explicitly unprotected conversation as restricted.
+- Check the current chat turn after loading connectors to reduce conflicts when a reply starts during loading.
+- Show available error codes for chat conflicts and offer a separate new chat without retrying. Select the last conflict report under Account to copy it.
+
 ## 0.5.8
 
 - Support browsing and replying to chats and Claude Code sessions from Cyberdeck. The phone plugin still installs without a watch app.

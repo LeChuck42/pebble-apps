@@ -77,10 +77,15 @@ Regular chat IDs, Code IDs, and `new` keep their existing meanings.
 
 Duet is opt-in: new setups default to a new Claude chat, while an existing Duet selection is kept. Switching
 away disables Duet routing; changing organization switches it back to a new Claude chat. Existing regular-chat/Code defaults are preserved when switching
-to Duet and back. `agent/chats` includes `duet:main` only while Duet is selected. When `channel.device_protected`,
-`org.settings.claude_code_trusted_devices_required` / `cowork_trusted_devices_required`, or a Code session's
-`security_tier === 'elevated'` is set (or after a non-Cloudflare 403 on a Duet send), settings warn that
-Claude requires a trusted device and this plugin cannot be added as one.
+to Duet and back. `agent/chats` includes `duet:main` only while Duet is selected.
+
+Duet works with Index when Claude does not require trusted devices. Settings label Duet as restricted
+only when the current channel reports `device_protected: true`. If the flag is missing, a previous
+refusal can prompt an access check. Organization policies and elevated Code sessions have separate warnings.
+
+For chat HTTP 409 errors, check the conversation before resending. Under **Account**, select the last
+chat conflict report to copy the turn type, filtered error labels and UTC timestamp. The report omits
+message text and chat IDs. Changing organizations or disconnecting clears it.
 
 The plugin reads `GET /v1/code/aibo/project?omit_timeline=true` with
 `anthropic-client-app: com.anthropic.aibo.web` to discover the main channel, then sends

@@ -68,6 +68,9 @@ details { margin:16px 0; } summary { cursor:pointer; color:var(--muted); min-hei
 <p id="status" role="status" aria-live="polite">Connecting…</p>
 <details id="account" hidden><summary>Account</summary>
 <select id="organization" aria-label="Organization"></select>
+<label id="conflictReport" hidden>Last chat conflict · select to copy
+<input id="conflictText" readonly onclick="this.select()" aria-label="Last chat conflict report">
+</label>
 <button id="refresh" class="quiet">Reload chats and computers</button><br>
 <button id="disconnect" class="quiet">Disconnect Claude</button>
 </details>
@@ -82,7 +85,7 @@ document.addEventListener('click', function (event) {
 });
 
 const $ = id => document.getElementById(id);
-let busy = false, state = {configured:false}, rows = [], envs = null, duet = false, duetProtected = false;
+let busy = false, state = {configured:false}, rows = [], envs = null, duet = false, duetProtected = null;
 const say = text => { $('status').textContent = text; };
 async function send(message) {
   const result = await Pebble.sendMessage('plugin', message);
@@ -114,6 +117,8 @@ function render(next) {
   $('pickOrg').hidden = !orgless;
   $('routes').hidden = !state.configured || orgless;
   $('account').hidden = !state.configured || orgless;
+  $('conflictReport').hidden = !state.lastConflict;
+  $('conflictText').value = state.lastConflict || '';
   if (!state.configured) return;
   $('orgChoices').replaceChildren(...state.organizations.map(org => {
     const l = document.createElement('label'), r = document.createElement('input');
@@ -121,20 +126,23 @@ function render(next) {
   }));
   fill($('organization'), [[null, state.organizations.map(o => [o.id, o.name])]], state.organization || '');
   const all = allRows(), loaded = all.slice(0, rows.length), value = current(), known = rows.some(r => r.session_id === value);
-  const duetBlocked = duetProtected || !!state.duetBlocked, duetWarn = duetBlocked || !!state.trustedDevices;
+  const previousBlock = duetProtected === null && state.duetBlocked;
+  const duetWarn = duetProtected || previousBlock || state.trustedDevices;
   // Android's native picker ignores optgroup CSS, so the labels carry the separation themselves.
   fill($('destination'), [[null, [['new', 'New Claude chat']].concat(duet || state.kind === 'duet'
-      ? [['duet:main', 'Claude Duet' + (duetWarn ? ' (trusted devices only)' : '')]] : [])],
+      ? [['duet:main', 'Claude Duet' + (duetProtected ? ' (trusted devices only)' : '')]] : [])],
     ['── CLAUDE CHATS ──', loaded.filter(r => r.kind === 'chat').map(r => [r.session_id, label(r)])],
     ['── CLAUDE CODE SESSIONS ──', loaded.filter(r => r.kind === 'code').map(r => [r.session_id, label(r) + (r.elevated ? ' (trusted devices only)' : '')])],
     [null, value && value !== 'new' && value !== 'duet:main' && !known ? [[value, state.selected.title]] : []]], value);
   const selectedRow = rows.find(r => r.session_id === value);
   const warn = value === 'duet:main' && duetWarn
-    ? (duetBlocked
-      ? 'Claude accepts Duet messages only from trusted devices, and this plugin cannot be added as one. Sends to Duet will be blocked; pick "New Claude chat" instead.'
-      : 'Your Claude organization requires trusted devices. Sends to Duet from this plugin may be blocked; pick "New Claude chat" instead.')
+    ? (duetProtected
+      ? '“Require trusted devices” is on for this Duet conversation. Index can send to Duet only when this requirement is off. Choose “New Claude chat” to keep using Index with Claude.'
+      : state.trustedDevices
+        ? 'Your organization requires trusted devices for some features. This may block Duet sends from Index.'
+        : 'Claude previously blocked a Duet send. Check access in Claude. Index can send to Duet when trusted devices are not required.')
     : value.startsWith('code:') && ((selectedRow && selectedRow.elevated) || state.trustedDevices)
-      ? 'Claude requires a trusted device for this Code session, and this plugin cannot be added as one. Sends may be blocked; Claude chats still work.'
+      ? 'If this Code session requires a trusted device, Index cannot send to it. Try “New Claude chat” instead.'
       : '';
   $('destWarning').textContent = warn;
   $('destWarning').hidden = !warn;
@@ -165,7 +173,7 @@ async function load(refreshOrgs = true) {
   const [chats, code, e, d, refreshed] = await Promise.all([send({type:'list',kind:'chat'}), send({type:'list',kind:'code'}),
     send({type:'environments'}), send({type:'duet_available'}), refreshOrgs ? send({type:'refresh_orgs'}) : null].map(p => Promise.resolve(p).catch(() => null)));
   rows = (chats ? chats.sessions : []).concat(code ? code.sessions : []);
-  envs = e ? e.environments : null; duet = !!(d && d.available); duetProtected = !!(d && d.deviceProtected);
+  envs = e ? e.environments : null; duet = !!(d && d.available); duetProtected = d?.deviceProtected ?? null;
   if (refreshed && refreshed.configured) state = refreshed;
   const failed = [chats ? '' : 'chats', code ? '' : 'Code sessions', e ? '' : 'computers'].filter(Boolean);
   say(failed.length ? 'Could not load ' + failed.join(', ') + '. Try Reload under Account.' : '');
@@ -180,7 +188,7 @@ $('signin').onclick = () => run(async () => {
 });
 async function chooseOrg(id) {
   const next = await send({type:'organization',id});
-  rows = []; envs = null; duet = false; duetProtected = false;
+  rows = []; envs = null; duet = false; duetProtected = null;
   render(next); await load(false);
 }
 $('orgContinue').onclick = () => run(async () => {
@@ -209,7 +217,7 @@ $('saveNickname').onclick = () => run(async () => {
 $('refresh').onclick = () => run(load);
 $('orgDisconnect').onclick = $('disconnect').onclick = () => run(async () => {
   const next = await send({type:'disconnect'});
-  rows = []; envs = null; duet = false; duetProtected = false; render(next); say('Disconnected.');
+  rows = []; envs = null; duet = false; duetProtected = null; render(next); say('Disconnected.');
 });
 function showBlocked({ host, sure }) {
   const banner = $('blocked'), title = document.createElement('strong');
