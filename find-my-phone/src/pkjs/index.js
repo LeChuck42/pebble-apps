@@ -2,7 +2,6 @@
 // when the app closes stops it. Older apps call the category phone_state.
 var FIND_MY_PHONE = "00000000-0000-0000-0001-000000000008";
 var subscribed = false;
-var ringing = false;
 
 function subscribe(category, fallback) {
     Pebble.subscribeToSource({
@@ -11,7 +10,7 @@ function subscribe(category, fallback) {
         onData: function (envelope) {
             var instance = envelope && envelope.instances && envelope.instances[0];
             var property = instance && instance.properties && instance.properties.ringing;
-            ringing = !!(property && property.boolean && property.boolean.value);
+            var ringing = !!(property && property.boolean && property.boolean.value);
             Pebble.sendAppMessage({ RINGING: ringing ? 1 : 0 });
         },
         onError: function (err) {
@@ -39,5 +38,5 @@ Pebble.addEventListener("appmessage", function (e) {
         subscribe("phone", "phone_state");
         return;
     }
-    Pebble.invokeAction({ plugin: FIND_MY_PHONE, action: ringing ? "stop" : "ring", args: {} });
+    Pebble.invokeAction({ plugin: FIND_MY_PHONE, action: e.payload.RING ? "ring" : "stop", args: {} });
 });
