@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="720" height="320" viewBox="0 0 720 320">
+  <defs>
+    <radialGradient id="bg" cx=".736" cy=".55" r=".85">
+      <stop stop-color="#2f7a46"/><stop offset=".55" stop-color="#14402a"/><stop offset="1" stop-color="#0b2419"/>
+    </radialGradient>
+    <linearGradient id="rim" x2=".5" y2="1">
+      <stop stop-color="#e6f5ea"/><stop offset=".33" stop-color="#6f8f7a"/>
+      <stop offset=".7" stop-color="#c3dccb"/><stop offset="1" stop-color="#5a7564"/>
+    </linearGradient>
+    <pattern id="knurl" width="6" height="4" patternUnits="userSpaceOnUse">
+      <rect width="6" height="4" fill="#10261b"/><rect width="2" height="4" fill="#1d3a2a"/>
+    </pattern>
+  </defs>
+  <rect width="720" height="320" fill="url(#bg)"/>
+  <g fill="none" stroke="#8ff0a8" stroke-linecap="round" opacity=".35" stroke-width="6">
+    <path d="M402 104a90 90 0 0 0 0 112"/><path d="M378 78a130 130 0 0 0 0 164"/>
+    <path d="M658 104a90 90 0 0 1 0 112"/><path d="M682 78a130 130 0 0 1 0 164"/>
+  </g>
+  <g font-family="Helvetica Neue,Arial,sans-serif">
+    <text x="40" y="112" font-weight="bold" font-size="70" letter-spacing="-3" fill="white">Find My</text>
+    <text x="40" y="180" font-weight="bold" font-size="70" letter-spacing="-3" fill="white">Phone</text>
+    <g font-size="27" fill="#bff5cc"><text x="44" y="236">Ring your phone from</text><text x="44" y="270">your wrist, even on silent.</text></g>
+  </g>
+  <clipPath id="scr"><rect x="420" y="34" width="220" height="251" rx="10"/></clipPath>
+  <rect x="420" y="40" width="220" height="251" rx="10" fill="#000" opacity=".35"/>
+  <image x="420" y="34" width="220" height="251" xlink:href="ringing-emery.png" image-rendering="pixelated" preserveAspectRatio="none" clip-path="url(#scr)"/>
+</svg>

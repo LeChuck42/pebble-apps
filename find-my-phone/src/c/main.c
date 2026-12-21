@@ -393,7 +393,9 @@ static void prv_window_load(Window *window) {
   layer_add_child(root, s_fill_layer);
 
   int icon = PBL_IF_ROUND_ELSE(content_w * 2 / 5, content_w / 2);
-  int icon_y = PBL_IF_ROUND_ELSE(bounds.size.h / 10, bounds.size.h / 14);
+  // Rectangles centre the icon, title and a two-line hint vertically; it stays put across states.
+  int icon_y = PBL_IF_ROUND_ELSE(bounds.size.h / 10,
+                                 (bounds.size.h - (icon + 2 + (large ? 32 : 28) + 2 * (large ? 28 : 22))) / 2);
   s_icon_layer = layer_create(GRect(PBL_IF_ROUND_ELSE(bar_w / 2, 0) + (content_w - icon) / 2,
                                     icon_y, icon, icon));
   layer_set_update_proc(s_icon_layer, prv_icon_update);
@@ -406,7 +408,7 @@ static void prv_window_load(Window *window) {
   s_text_layer = layer_create(s_text_frame);
   layer_add_child(root, s_text_layer);
   GRect inner = GRect(0, 0, s_text_frame.size.w, s_text_frame.size.h);
-  GTextAlignment align = PBL_IF_ROUND_ELSE(GTextAlignmentCenter, GTextAlignmentLeft);
+  GTextAlignment align = GTextAlignmentCenter;
 
   s_title_layer = text_layer_create(inner);
   text_layer_set_background_color(s_title_layer, GColorClear);
