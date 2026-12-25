@@ -1,15 +1,82 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
-  <meta charset="utf-8">
-  <title>Mistral settings</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mistral settings</title>
+<style>
+:root { color-scheme:light dark; font:16px system-ui,sans-serif; --bg:#fff; --ink:#18181b; --muted:#63636b; --line:#dcdce0; --accent:#18181b; --on-accent:#fff; }
+* { box-sizing:border-box; } body { max-width:520px; margin:auto; padding:20px 16px; background:var(--bg); color:var(--ink); }
+h1 { font-size:24px; margin:0 0 6px; } p { margin:6px 0 16px; line-height:1.45; }
+.hint { color:var(--muted); font-size:13px; line-height:1.45; }
+button,input { font:inherit; } input { width:100%; min-height:44px; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); }
+button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); } button:disabled { opacity:.5; cursor:default; }
+.primary { width:100%; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:650; margin-top:12px; }
+.quiet { border:0; color:var(--accent); background:transparent; padding:6px 0; min-height:0; }
+#status { font-size:14px; color:var(--muted); margin:12px 0; }
+.card { padding:14px; border:1px solid var(--line); border-radius:16px; margin:16px 0; }
+[hidden] { display:none!important; }
+@media(prefers-color-scheme:dark) { :root { --bg:#111113; --ink:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --accent:#f4f4f5; --on-accent:#111113; } }
+</style>
 </head>
 <body>
-  <!--
-  Phase 0 placeholder. Phase 3 ports Grok Bot's settings flow: API key entry with validation,
-  model picker (GET /v1/models), default conversation, nicknames, system prompt, max_tokens,
-  sign out. The plugin already accepts these config messages: status, save_key, sign_out.
-  -->
-  <p>Mistral plugin settings arrive in Phase 3. This is the Phase 0 scaffold.</p>
+<h1>Mistral</h1>
+<p class="hint">Ask Mistral questions from your watch, with agent apps like agent_chat or Index.</p>
+
+<section id="signedOut">
+  <div class="card">
+    <div class="hint">Paste a Mistral API key. Create one at console.mistral.ai; usage is billed to your Mistral account. The key is stored only on this phone.</div>
+    <input id="key" type="password" autocomplete="off" placeholder="Mistral API key" aria-label="Mistral API key">
+    <button id="save" class="primary">Save key</button>
+  </div>
+</section>
+
+<section id="signedIn" hidden>
+  <div class="card">
+    <div class="hint">Model: <span id="model"></span>. Conversation nicknames and the model picker arrive in a later version.</div>
+    <button id="signout" class="quiet">Sign out (removes the key and conversations)</button>
+  </div>
+</section>
+
+<p id="status" role="status" aria-live="polite"></p>
+<p style="margin-top:24px;font-size:13px;opacity:.7"><em><a href="https://github.com/LeChuck42/pebble-apps/tree/mistral-plugin/mistral" target="_blank" rel="noopener">Source code</a>.</em></p>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let busy = false;
+  const say = (text) => { $("status").textContent = text; };
+  async function send(message) {
+    const result = await Pebble.sendMessage("plugin", message);
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+  async function run(fn) {
+    if (busy) return;
+    busy = true;
+    document.querySelectorAll("button,input").forEach((el) => { el.disabled = true; });
+    try {
+      await fn();
+      say("");
+    } catch (e) {
+      say(e.message || "Could not reach the plugin.");
+    } finally {
+      busy = false;
+      document.querySelectorAll("button,input").forEach((el) => { el.disabled = false; });
+      render(await send({ type: "status" }));
+    }
+  }
+  function render(state) {
+    $("signedOut").hidden = !!state.configured;
+    $("signedIn").hidden = !state.configured;
+    if (state.configured) $("model").textContent = state.model || "";
+  }
+  $("save").addEventListener("click", () => run(async () => {
+    say("Checking the key with Mistral…");
+    await send({ type: "save_key", key: $("key").value });
+    $("key").value = "";
+  }));
+  $("signout").addEventListener("click", () => run(async () => {
+    await send({ type: "sign_out" });
+  }));
+  render(await send({ type: "status" }));
+</script>
 </body>
 </html>

@@ -1,12 +1,22 @@
 # Changelog
 
+## 0.2.0
+
+Phase 1: the plugin talks to Mistral for real.
+
+- Transport: POST /v1/chat/completions with the stored key; 401/429/API/network errors mapped
+  to distinct codes; reasoning-model content arrays parsed to their text parts (verified live
+  against the API).
+- Conversation store: local history, capped at 20 messages, consecutive same-role turns merged;
+  a failed send rolls the user message back and drops a conversation left empty by it.
+- send_to_agent returns the answer in the receipt when the completion lands inside the host's
+  action limit (measured: 0.8-1.6s typical, ~9s worst at max_tokens=500); read_mistral serves
+  stored replies (limit 1-20, default 3).
+- Settings: API key entry with live validation against /v1/models; rejected keys never replace
+  a working one; sign out removes key and conversations.
+- Defaults: model mistral-5-flash, max_tokens 500, a short-answer system prompt.
+- 17 unit tests, all green.
+
 ## 0.1.0
 
-Phase 0 scaffold:
-
-- Manifest: Mistral agent plugin with `send_to_agent` and `read_mistral` actions,
-  `agent/chats` and `agent/configured` sources, Internet permission scoped to api.mistral.ai.
-- Plugin skeleton: action, source and config handlers wired to a testable `createService`,
-  key storage in `Pebble.secureStorage`, conversation cache with corruption fallback.
-- Settings page placeholder (Phase 3 ports the full flow).
-- Unit tests for the manifest invariants and unconfigured behavior.
+Phase 0 scaffold: manifest, plugin skeleton, settings placeholder, first tests.
