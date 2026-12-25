@@ -83,7 +83,7 @@ test("unknown actions and source items fail cleanly", async function () {
     service.action({ action: "nope" }),
     function (err) { return err.code === "UNKNOWN_ACTION"; }
   );
-  assert.throws(function () { service.source({ item: "nope" }); }, /UNKNOWN_ITEM|Unknown source item/);
+  await assert.rejects(service.source({ item: "nope" }), function (err) { return err.code === "UNKNOWN_ITEM"; });
 });
 
 test("send stores the exchange and returns the answer in the receipt", async function () {
@@ -208,20 +208,20 @@ test("configured status flips when a key is saved and clears on sign out", async
     return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [] })); } });
   };
   var service = plugin.createService(stubs.secureCache, good, stubs.localStorage);
-  assert.equal(service.source({ item: "configured" }).configured, false);
+  assert.equal((await service.source({ item: "configured" })).configured, false);
   await service.config({ type: "save_key", key: "k" });
-  assert.equal(service.source({ item: "configured" }).configured, true);
+  assert.equal((await service.source({ item: "configured" })).configured, true);
   await service.config({ type: "sign_out" });
-  assert.equal(service.source({ item: "configured" }).configured, false);
+  assert.equal((await service.source({ item: "configured" })).configured, false);
 });
 
 test("agent/chats lists stored conversations only when configured", async function () {
   var stubs = makeStubs();
   var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
   stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: "main", title: "Mistral", history: [] }]));
-  assert.deepEqual(service.source({ item: "chats" }), []);
+  assert.deepEqual(await service.source({ item: "chats" }), []);
   await service.config({ type: "save_key", key: "k" });
-  assert.deepEqual(service.source({ item: "chats" }), [{ instanceId: "main", name: "Mistral" }]);
+  assert.deepEqual(await service.source({ item: "chats" }), [{ instanceId: "main", name: "Mistral" }]);
 });
 
 test("corrupt conversation storage degrades to an empty list", async function () {
@@ -229,9 +229,9 @@ test("corrupt conversation storage degrades to an empty list", async function ()
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
   var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
   stubs.localStorage.setItem("mistral.conversations.v1", "{not json");
-  assert.deepEqual(service.source({ item: "chats" }), []);
+  assert.deepEqual(await service.source({ item: "chats" }), []);
   stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: 5, title: "nope", history: "yes" }]));
-  assert.deepEqual(service.source({ item: "chats" }), []);
+  assert.deepEqual(await service.source({ item: "chats" }), []);
 });
 
 test("consecutive same-role history messages merge into one request message", function () {
@@ -289,4 +289,141 @@ test("settings page script parses as a classic script (no top-level await)", fun
   assert.ok(match, "config.html must contain a script block");
   // new Function parses a function body: top-level await, stray brackets or bad syntax all throw.
   new Function(match[1]);
+});
+
+// --- the host storage contract ---
+// Pebble.secureStorage on the phone is asynchronous (Promise-returning); grok-bot wraps it in a
+// synchronous cache for exactly this reason. 0.2.1 read it synchronously, so a pending read was
+// always truthy and the plugin claimed "configured" with no key. These tests pin the contract.
+
+function makeAsyncStubs() {
+  var secure = {};
+  var local = {};
+  return {
+    secureCache: {
+      getItem: function (k) { return Promise.resolve(Object.prototype.hasOwnProperty.call(secure, k) ? secure[k] : null); },
+      setItem: function (k, v) { return Promise.resolve().then(function () { secure[k] = String(v); }); },
+      removeItem: function (k) { return Promise.resolve().then(function () { delete secure[k]; }); }
+    },
+    localStorage: {
+      getItem: function (k) { return Object.prototype.hasOwnProperty.call(local, k) ? local[k] : null; },
+      setItem: function (k, v) { local[k] = String(v); },
+      removeItem: function (k) { delete local[k]; }
+    },
+    fetch: function () { throw new Error("network disabled in unit tests"); }
+  };
+}
+
+test("empty async secureStorage is not reported as configured (Promise truthiness regression)", async function () {
+  var stubs = makeAsyncStubs();
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  assert.equal((await service.source({ item: "configured" })).configured, false);
+  assert.equal((await service.config({ type: "status" })).configured, false);
+});
+
+test("save, status and sign out work against an async secureStorage", async function () {
+  var stubs = makeAsyncStubs();
+  var good = function () {
+    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [{ id: "mistral-5-flash" }] })); } });
+  };
+  var service = plugin.createService(stubs.secureCache, good, stubs.localStorage);
+  assert.equal((await service.config({ type: "status" })).configured, false);
+  await service.config({ type: "save_key", key: "k" });
+  assert.equal((await service.config({ type: "status" })).configured, true);
+  assert.equal((await service.source({ item: "configured" })).configured, true);
+  await service.config({ type: "sign_out" });
+  assert.equal((await service.config({ type: "status" })).configured, false);
+});
+
+test("sends work against an async secureStorage", async function () {
+  var stubs = makeAsyncStubs();
+  var chat = okChat("async reply");
+  var service = plugin.createService(stubs.secureCache, chat, stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var receipt = await service.action({ action: "send_to_agent", message: "hi" });
+  assert.equal(receipt.reply, "async reply");
+});
+
+// --- the settings page, end to end against the real page code ---
+
+function loadPage(fakeDocument, fakePebble) {
+  var fs = require("fs");
+  var html = fs.readFileSync(__dirname + "/../src/config.html", "utf8");
+  var match = html.match(/<script>([\s\S]*)<\/script>/);
+  if (!match) throw new Error("config.html has no script block");
+  new Function("document", "Pebble", match[1])(fakeDocument, fakePebble);
+}
+
+function makePageEnv() {
+  function makeEl(id) {
+    return {
+      id: id, hidden: false, disabled: false, textContent: "", value: "", listeners: {},
+      addEventListener: function (ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
+      fire: function (ev) { (this.listeners[ev] || []).forEach(function (fn) { fn({}); }); }
+    };
+  }
+  var els = {};
+  ["signedOut", "signedIn", "key", "save", "signout", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
+  var interactive = [els.save, els.signout, els.key];
+  var sent = [];
+  var state = { configured: false };
+  var fakeDocument = {
+    getElementById: function (id) { return els[id]; },
+    querySelectorAll: function (sel) { return sel === "button,input" ? interactive : []; }
+  };
+  var fakePebble = {
+    sendMessage: function (ns, message) {
+      sent.push(message);
+      if (message.type === "status") return Promise.resolve({ configured: state.configured, model: "mistral-5-flash" });
+      if (message.type === "save_key") { state.configured = true; return Promise.resolve({ configured: true }); }
+      if (message.type === "sign_out") { state.configured = false; return Promise.resolve({ configured: false }); }
+      return Promise.reject(new Error("unexpected message " + JSON.stringify(message)));
+    }
+  };
+  return { els: els, sent: sent, state: state, fakeDocument: fakeDocument, fakePebble: fakePebble };
+}
+
+var tick = function () { return new Promise(function (r) { setTimeout(r, 15); }); };
+
+test("settings page: unconfigured shows the key field, save works and gives feedback", async function () {
+  var env = makePageEnv();
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  assert.equal(env.els.signedOut.hidden, false, "key section visible when unconfigured");
+  assert.equal(env.els.signedIn.hidden, true);
+  env.els.key.value = "test-key";
+  env.els.save.fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "save_key" && m.key === "test-key"; }), "save_key was sent");
+  assert.equal(env.els.signedIn.hidden, false, "signed-in view after saving");
+  assert.equal(env.els.status.textContent, "API key saved.", "success feedback shown");
+});
+
+test("settings page: sign out requests the plugin, then returns to the key view", async function () {
+  var env = makePageEnv();
+  env.state.configured = true; // start signed in
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  assert.equal(env.els.signedIn.hidden, false);
+  env.els.signout.fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "sign_out"; }), "sign_out was sent");
+  assert.equal(env.els.signedOut.hidden, false, "key view returns after sign out");
+  assert.equal(env.els.signout.disabled, false, "buttons re-enabled");
+  assert.equal(env.els.status.textContent, "Signed out. Key and conversations removed.");
+});
+
+test("settings page: save errors surface in the status line, nothing is silent", async function () {
+  var env = makePageEnv();
+  env.fakePebble.sendMessage = function (ns, message) {
+    if (message.type === "status") return Promise.resolve({ configured: false, model: "" });
+    return Promise.reject(new Error("Mistral rejected that API key."));
+  };
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  env.els.key.value = "bad";
+  env.els.save.fire("click");
+  await tick();
+  assert.equal(env.els.status.textContent, "Mistral rejected that API key.");
+  assert.equal(env.els.save.disabled, false, "buttons re-enabled after failure");
 });

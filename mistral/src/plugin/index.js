@@ -268,25 +268,34 @@ function createService(secureCache, fetch, localStorage) {
     return Promise.reject(new PluginError("UNKNOWN_ACTION", "Unknown action: " + request.action));
   }
 
+  // The host's Pebble.secureStorage is asynchronous (Promise-returning); grok-bot wraps it in a
+  // synchronous cache for exactly this reason. Every read here goes through apiKey(), which
+  // resolves both Promise-returning and synchronous storage, so a pending read can never be
+  // mistaken for a stored key.
   function source(request) {
     var item = request && request.item;
-    var key = secureCache.getItem(KEY);
     if (item === "configured") {
-      return { configured: !!key, name: key ? "Mistral" : null };
-    }
-    if (item === "chats") {
-      var conversations = key ? loadConversations(localStorage) : [];
-      return conversations.map(function (c) {
-        return { instanceId: c.id, name: c.title };
+      return apiKey().then(function (key) {
+        return { configured: !!key, name: key ? "Mistral" : null };
       });
     }
-    throw new PluginError("UNKNOWN_ITEM", "Unknown source item: " + item);
+    if (item === "chats") {
+      return apiKey().then(function (key) {
+        var conversations = key ? loadConversations(localStorage) : [];
+        return conversations.map(function (c) {
+          return { instanceId: c.id, name: c.title };
+        });
+      });
+    }
+    return Promise.reject(new PluginError("UNKNOWN_ITEM", "Unknown source item: " + item));
   }
 
   function config(message) {
     var type = message && message.type;
     if (type === "status") {
-      return Promise.resolve({ configured: !!secureCache.getItem(KEY), model: DEFAULT_MODEL });
+      return apiKey().then(function (key) {
+        return { configured: !!key, model: DEFAULT_MODEL };
+      });
     }
     if (type === "save_key") {
       var key = message.key;
@@ -294,8 +303,11 @@ function createService(secureCache, fetch, localStorage) {
       key = key.trim();
       // Validate before saving: a rejected key never enters storage.
       return listModels(fetch, key).then(function (models) {
-        secureCache.setItem(KEY, key);
-        return { configured: true, model: DEFAULT_MODEL, models: models };
+        // Await the host's write: with an async secureStorage, the status read that follows
+        // must not race an unfinished setItem.
+        return Promise.resolve(secureCache.setItem(KEY, key)).then(function () {
+          return { configured: true, model: DEFAULT_MODEL, models: models };
+        });
       }, function (error) {
         // Only an authentication failure means the key itself is bad; rate limits,
         // API errors and network problems pass through with their own codes.
@@ -306,9 +318,10 @@ function createService(secureCache, fetch, localStorage) {
       });
     }
     if (type === "sign_out") {
-      secureCache.removeItem(KEY);
-      try { localStorage.removeItem(CONVERSATIONS_KEY); } catch (e) {}
-      return Promise.resolve({ configured: false });
+      return Promise.resolve(secureCache.removeItem(KEY)).then(function () {
+        try { localStorage.removeItem(CONVERSATIONS_KEY); } catch (e) {}
+        return { configured: false };
+      });
     }
     throw new PluginError("UNKNOWN_CONFIG", "Unknown settings request: " + type);
   }

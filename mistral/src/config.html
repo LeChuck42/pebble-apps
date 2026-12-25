@@ -48,19 +48,24 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     if (result.error) throw new Error(result.error);
     return result;
   }
+  // Every action reports its outcome: a handler returns a success message, and every
+  // failure path writes to the status line. Silence is a bug.
   async function run(fn) {
     if (busy) return;
     busy = true;
     document.querySelectorAll("button,input").forEach((el) => { el.disabled = true; });
     try {
-      await fn();
-      say("");
+      say((await fn()) || "");
     } catch (e) {
       say(e.message || "Could not reach the plugin.");
     } finally {
       busy = false;
       document.querySelectorAll("button,input").forEach((el) => { el.disabled = false; });
-      render(await send({ type: "status" }));
+      try {
+        render(await send({ type: "status" }));
+      } catch (e) {
+        say("Could not reach the plugin. Close and reopen these settings.");
+      }
     }
   }
   function render(state) {
@@ -72,9 +77,11 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     say("Checking the key with Mistral…");
     await send({ type: "save_key", key: $("key").value });
     $("key").value = "";
+    return "API key saved.";
   }));
   $("signout").addEventListener("click", () => run(async () => {
     await send({ type: "sign_out" });
+    return "Signed out. Key and conversations removed.";
   }));
   // No top-level await: this is a classic script, not a module, so a top-level await would be a
   // SyntaxError that kills the whole block (and every listener with it).

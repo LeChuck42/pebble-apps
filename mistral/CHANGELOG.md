@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.2
+
+Fixed configured-state handling against the host's asynchronous secureStorage.
+
+- 0.2.1 read `Pebble.secureStorage.getItem` synchronously, so a pending (Promise) read was
+  always truthy: the plugin reported "configured" with no key, the settings page showed only
+  the signed-in view, and sign-out appeared to do nothing. Every storage read now resolves
+  through a Promise and every write is awaited before the plugin answers.
+- Settings page: every action now reports its outcome in the status line ("API key saved.",
+  "Signed out. Key and conversations removed.", or the error); silence is treated as a bug.
+- Tests: an async-secureStorage contract suite (the Promise-truthiness regression), and a
+  behavioral settings-page suite that runs the real config.html against a fake DOM and Pebble
+  bridge, covering the unconfigured view, the save flow, sign-out, and error feedback.
+  24 tests, all green; live-verified against the API with Promise-returning storage.
+
 ## 0.2.1
 
 Fixed the settings page: its script ended with a top-level await, which is a syntax error in a
