@@ -63,11 +63,84 @@ test("no leftover grok bot references in the manifest", function () {
   assert.ok(raw.indexOf("cursor") === -1, "manifest must not mention cursor");
 });
 
+// --- the host's action invocation shape ---
+// The plugin guide and both official agent plugins (grok-bot, claude) invoke actions with
+// { action, args }. 0.2.2 read the parameters flat, so every host send failed with
+// BAD_REQUEST before ever reaching the network. These tests pin the host shape.
+
+test("host invokes actions with { action, args }, not flat parameters", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("Host-shaped reply."), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  // The exact request shape the phone sends.
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "hello?" } });
+  assert.equal(receipt.reply, "Host-shaped reply.");
+  // Flat requests (direct callers, older code) still work.
+  var flat = await service.action({ action: "send_to_agent", message: "again" });
+  assert.equal(flat.reply, "Host-shaped reply.");
+  // read_mistral takes its limit from args too.
+  var read = await service.action({ action: "read_mistral", args: { limit: 1 } });
+  assert.deepEqual(read.replies, ["Host-shaped reply."]);
+});
+
+test("an empty host-shaped args object fails as BAD_REQUEST, not NOT_CONFIGURED", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  await assert.rejects(
+    service.action({ action: "send_to_agent", args: {} }),
+    function (err) { return err.code === "BAD_REQUEST"; }
+  );
+});
+
+test("send receipt speaks the reply through the host's text field", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("About 6 grams."), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "protein in an egg?" } });
+  assert.equal(typeof receipt.text, "string", "the receipt must have a text field (what the watch shows)");
+  assert.equal(receipt.text, "Mistral: About 6 grams.");
+  var semantic = JSON.parse(receipt.semanticResult);
+  assert.equal(semantic.type, "MESSAGE_SENT");
+  assert.equal(semantic.recipientName, "Mistral");
+  assert.equal(semantic.contactId, "main");
+  assert.equal(semantic.text, "protein in an egg?");
+  assert.equal(typeof receipt.ms, "number");
+});
+
+test("the first send refreshes agent/chats, later sends do not", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var first = await service.action({ action: "send_to_agent", args: { message: "one" } });
+  assert.deepEqual(first.refreshed, ["agent/chats"]);
+  var second = await service.action({ action: "send_to_agent", args: { message: "two" } });
+  assert.equal(second.refreshed, undefined);
+});
+
+test("read_mistral returns its replies through the host's text field", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("A reply."), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  var read = await service.action({ action: "read_mistral", args: {} });
+  assert.equal(read.text, "Mistral: A reply.");
+  assert.deepEqual(read.replies, ["A reply."]);
+});
+
+test("read_mistral with no replies says so in text", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var read = await service.action({ action: "read_mistral", args: {} });
+  assert.equal(read.text, "Mistral has no replies yet.");
+});
+
 test("unconfigured sends fail cleanly with NOT_CONFIGURED", async function () {
   var stubs = makeStubs();
   var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
   await assert.rejects(
-    service.action({ action: "send_to_agent", message: "hello" }),
+    service.action({ action: "send_to_agent", args: { message: "hello" } }),
     function (err) { return err.code === "NOT_CONFIGURED"; }
   );
   await assert.rejects(
@@ -139,7 +212,7 @@ test("a failed send rolls the user message back out of the history", async funct
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
   var service = plugin.createService(stubs.secureCache, httpError(429), stubs.localStorage);
   await assert.rejects(
-    service.action({ action: "send_to_agent", message: "hello" }),
+    service.action({ action: "send_to_agent", args: { message: "hello" } }),
     function (err) { return err.code === "RATE_LIMITED"; }
   );
   var conversations = plugin.loadConversations(stubs.localStorage);
@@ -150,16 +223,16 @@ test("error mapping: 401, 429, malformed choices, network", async function () {
   var stubs = makeStubs();
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
   var service401 = plugin.createService(stubs.secureCache, httpError(401), stubs.localStorage);
-  await assert.rejects(service401.action({ action: "send_to_agent", message: "x" }), function (e) { return e.code === "AUTH_FAILED"; });
+  await assert.rejects(service401.action({ action: "send_to_agent", args: { message: "x" } }), function (e) { return e.code === "AUTH_FAILED"; });
   var service429 = plugin.createService(stubs.secureCache, httpError(429), stubs.localStorage);
-  await assert.rejects(service429.action({ action: "send_to_agent", message: "x" }), function (e) { return e.code === "RATE_LIMITED"; });
+  await assert.rejects(service429.action({ action: "send_to_agent", args: { message: "x" } }), function (e) { return e.code === "RATE_LIMITED"; });
   var malformed = function () {
     return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ choices: [] })); } });
   };
   var serviceBad = plugin.createService(stubs.secureCache, malformed, stubs.localStorage);
-  await assert.rejects(serviceBad.action({ action: "send_to_agent", message: "x" }), function (e) { return e.code === "API_ERROR"; });
+  await assert.rejects(serviceBad.action({ action: "send_to_agent", args: { message: "x" } }), function (e) { return e.code === "API_ERROR"; });
   var serviceNet = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
-  await assert.rejects(serviceNet.action({ action: "send_to_agent", message: "x" }), function (e) { return e.code === "NETWORK"; });
+  await assert.rejects(serviceNet.action({ action: "send_to_agent", args: { message: "x" } }), function (e) { return e.code === "NETWORK"; });
 });
 
 test("read_mistral clamps the limit and returns oldest first", async function () {
@@ -185,11 +258,62 @@ test("read_mistral clamps the limit and returns oldest first", async function ()
   assert.equal(read3.replies.length, 3);
 });
 
+// --- the host's source result shape ---
+// Sources answer { validUntilMs, instances: [...] } with manifest-declared property shapes;
+// anything else is dropped by the host (the plugin guide's contract, grok-bot's shape).
+
+function configuredBoolean(sourceResult) {
+  return sourceResult.instances[0].properties.configured.boolean.value;
+}
+
+test("agent/configured answers the instances shape with a boolean", async function () {
+  var stubs = makeStubs();
+  var good = function () {
+    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [] })); } });
+  };
+  var service = plugin.createService(stubs.secureCache, good, stubs.localStorage);
+  var before = await service.source({ category: "agent", item: "configured" });
+  assert.ok(Array.isArray(before.instances) && before.instances.length === 1, "one instance");
+  assert.ok(typeof before.validUntilMs === "number");
+  assert.equal(configuredBoolean(before), false);
+  assert.equal(before.instances[0].properties.configured.shortText.text, "Add your API key in settings");
+  await service.config({ type: "save_key", key: "k" });
+  var after = await service.source({ category: "agent", item: "configured" });
+  assert.equal(configuredBoolean(after), true);
+  assert.equal(after.instances[0].properties.name.shortText.text, "Mistral");
+  await service.config({ type: "sign_out" });
+  var cleared = await service.source({ category: "agent", item: "configured" });
+  assert.equal(configuredBoolean(cleared), false);
+});
+
+test("agent/chats answers the instances shape, only when configured", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: "main", title: "Mistral", history: [] }]));
+  var before = await service.source({ category: "agent", item: "chats" });
+  assert.deepEqual(before.instances, []);
+  await service.config({ type: "save_key", key: "k" });
+  var after = await service.source({ category: "agent", item: "chats" });
+  assert.deepEqual(after.instances, [
+    { instanceId: "main", properties: { name: { shortText: { text: "Mistral" } } } }
+  ]);
+  assert.ok(typeof after.validUntilMs === "number");
+});
+
+test("corrupt conversation storage degrades to an empty instances list", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  stubs.localStorage.setItem("mistral.conversations.v1", "{not json");
+  assert.deepEqual((await service.source({ item: "chats" })).instances, []);
+  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: 5, title: "nope", history: "yes" }]));
+  assert.deepEqual((await service.source({ item: "chats" })).instances, []);
+});
+
 test("save_key validates with Mistral and stores only accepted keys", async function () {
   var stubs = makeStubs();
   var good = function () {
-    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [{ id: "mistral-5-flash" }] })); } });
-  };
+    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [{ id: "mistral-5-flash" }] })); } }); };
   var service = plugin.createService(stubs.secureCache, good, stubs.localStorage);
   var saved = await service.config({ type: "save_key", key: "  good-key  " });
   assert.equal(saved.configured, true);
@@ -202,36 +326,37 @@ test("save_key validates with Mistral and stores only accepted keys", async func
   assert.equal(stubs.secureCache.getItem("mistral.connection.v1"), "good-key", "rejected key must not replace the good one");
 });
 
-test("configured status flips when a key is saved and clears on sign out", async function () {
+// --- the settings page's test round trip ---
+
+test("settings test message runs a real completion and reports timing", async function () {
   var stubs = makeStubs();
-  var good = function () {
-    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [] })); } });
+  var seen = [];
+  var fetch = function (url, options) {
+    seen.push({ url: url, options: options });
+    return Promise.resolve({
+      ok: true, status: 200,
+      text: function () { return Promise.resolve(JSON.stringify({ choices: [{ message: { content: "ready" } }] })); }
+    });
   };
-  var service = plugin.createService(stubs.secureCache, good, stubs.localStorage);
-  assert.equal((await service.source({ item: "configured" })).configured, false);
-  await service.config({ type: "save_key", key: "k" });
-  assert.equal((await service.source({ item: "configured" })).configured, true);
-  await service.config({ type: "sign_out" });
-  assert.equal((await service.source({ item: "configured" })).configured, false);
-});
-
-test("agent/chats lists stored conversations only when configured", async function () {
-  var stubs = makeStubs();
-  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
-  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: "main", title: "Mistral", history: [] }]));
-  assert.deepEqual(await service.source({ item: "chats" }), []);
-  await service.config({ type: "save_key", key: "k" });
-  assert.deepEqual(await service.source({ item: "chats" }), [{ instanceId: "main", name: "Mistral" }]);
-});
-
-test("corrupt conversation storage degrades to an empty list", async function () {
-  var stubs = makeStubs();
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, fetch, stubs.localStorage);
+  var result = await service.config({ type: "test" });
+  assert.equal(result.ok, true);
+  assert.equal(result.reply, "ready");
+  assert.equal(result.model, plugin.DEFAULT_MODEL);
+  assert.ok(typeof result.ms === "number");
+  assert.equal(seen[0].url, "https://api.mistral.ai/v1/chat/completions");
+  var body = JSON.parse(seen[0].options.body);
+  assert.deepEqual(body.messages.map(function (m) { return m.role; }), ["system", "user"]);
+});
+
+test("settings test message fails with NOT_CONFIGURED and no key stored", async function () {
+  var stubs = makeStubs();
   var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
-  stubs.localStorage.setItem("mistral.conversations.v1", "{not json");
-  assert.deepEqual(await service.source({ item: "chats" }), []);
-  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify([{ id: 5, title: "nope", history: "yes" }]));
-  assert.deepEqual(await service.source({ item: "chats" }), []);
+  await assert.rejects(
+    service.config({ type: "test" }),
+    function (err) { return err.code === "NOT_CONFIGURED"; }
+  );
 });
 
 test("consecutive same-role history messages merge into one request message", function () {
@@ -255,7 +380,7 @@ test("safeError never leaks the key or raw transport detail", async function () 
   var leaky = function () { return Promise.reject(new Error("Bearer sk-leaky-key failed")); };
   await stubs.secureCache.setItem("mistral.connection.v1", "sk-secret");
   var service = plugin.createService(stubs.secureCache, leaky, stubs.localStorage);
-  await assert.rejects(service.action({ action: "send_to_agent", message: "x" }), function (e) {
+  await assert.rejects(service.action({ action: "send_to_agent", args: { message: "x" } }), function (e) {
     assert.ok(e.message.indexOf("sk-leaky-key") === -1);
     assert.ok(e.message.indexOf("sk-secret") === -1);
     return e.code === "NETWORK";
@@ -278,7 +403,7 @@ test("reasoning-model content arrays parse to their text parts", async function 
   };
   var service = plugin.createService(stubs.secureCache, reasoning, stubs.localStorage);
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
-  var receipt = await service.action({ action: "send_to_agent", message: "hi" });
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "hi" } });
   assert.equal(receipt.reply, "Visible answer.");
 });
 
@@ -317,7 +442,7 @@ function makeAsyncStubs() {
 test("empty async secureStorage is not reported as configured (Promise truthiness regression)", async function () {
   var stubs = makeAsyncStubs();
   var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
-  assert.equal((await service.source({ item: "configured" })).configured, false);
+  assert.equal(configuredBoolean(await service.source({ item: "configured" })), false);
   assert.equal((await service.config({ type: "status" })).configured, false);
 });
 
@@ -330,7 +455,7 @@ test("save, status and sign out work against an async secureStorage", async func
   assert.equal((await service.config({ type: "status" })).configured, false);
   await service.config({ type: "save_key", key: "k" });
   assert.equal((await service.config({ type: "status" })).configured, true);
-  assert.equal((await service.source({ item: "configured" })).configured, true);
+  assert.equal(configuredBoolean(await service.source({ item: "configured" })), true);
   await service.config({ type: "sign_out" });
   assert.equal((await service.config({ type: "status" })).configured, false);
 });
@@ -340,8 +465,9 @@ test("sends work against an async secureStorage", async function () {
   var chat = okChat("async reply");
   var service = plugin.createService(stubs.secureCache, chat, stubs.localStorage);
   await stubs.secureCache.setItem("mistral.connection.v1", "k");
-  var receipt = await service.action({ action: "send_to_agent", message: "hi" });
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "hi" } });
   assert.equal(receipt.reply, "async reply");
+  assert.equal(receipt.text, "Mistral: async reply");
 });
 
 // --- the settings page, end to end against the real page code ---
@@ -363,8 +489,8 @@ function makePageEnv() {
     };
   }
   var els = {};
-  ["signedOut", "signedIn", "key", "save", "signout", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
-  var interactive = [els.save, els.signout, els.key];
+  ["signedOut", "signedIn", "key", "save", "test", "signout", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
+  var interactive = [els.save, els.test, els.signout, els.key];
   var sent = [];
   var state = { configured: false };
   var fakeDocument = {
@@ -377,6 +503,7 @@ function makePageEnv() {
       if (message.type === "status") return Promise.resolve({ configured: state.configured, model: "mistral-5-flash" });
       if (message.type === "save_key") { state.configured = true; return Promise.resolve({ configured: true }); }
       if (message.type === "sign_out") { state.configured = false; return Promise.resolve({ configured: false }); }
+      if (message.type === "test") return Promise.resolve({ ok: true, reply: "ready", ms: 42 });
       return Promise.reject(new Error("unexpected message " + JSON.stringify(message)));
     }
   };
@@ -397,6 +524,33 @@ test("settings page: unconfigured shows the key field, save works and gives feed
   assert.ok(env.sent.some(function (m) { return m.type === "save_key" && m.key === "test-key"; }), "save_key was sent");
   assert.equal(env.els.signedIn.hidden, false, "signed-in view after saving");
   assert.equal(env.els.status.textContent, "API key saved.", "success feedback shown");
+});
+
+test("settings page: the test button runs a round trip and shows the reply", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  env.els.test.fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "test"; }), "test message was sent");
+  assert.equal(env.els.status.textContent, "Test ok, Mistral answered: ready (42 ms)");
+});
+
+test("settings page: test failures surface with their error code", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.fakePebble.sendMessage = function (ns, message) {
+    if (message.type === "status") return Promise.resolve({ configured: true, model: "mistral-5-flash" });
+    if (message.type === "test") return Promise.resolve({ error: "Could not reach Mistral. Check your phone's connection.", code: "NETWORK" });
+    return Promise.reject(new Error("unexpected " + message.type));
+  };
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  env.els.test.fire("click");
+  await tick();
+  assert.equal(env.els.status.textContent, "Could not reach Mistral. Check your phone's connection. (NETWORK)");
+  assert.equal(env.els.test.disabled, false, "buttons re-enabled after failure");
 });
 
 test("settings page: sign out requests the plugin, then returns to the key view", async function () {

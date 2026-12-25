@@ -12,7 +12,7 @@ button,input { font:inherit; } input { width:100%; min-height:44px; margin-top:8
 button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); } button:disabled { opacity:.5; cursor:default; }
 .primary { width:100%; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:650; margin-top:12px; }
 .quiet { border:0; color:var(--accent); background:transparent; padding:6px 0; min-height:0; }
-#status { font-size:14px; color:var(--muted); margin:12px 0; }
+#status { font-size:14px; color:var(--muted); margin:12px 0; word-wrap:break-word; }
 .card { padding:14px; border:1px solid var(--line); border-radius:16px; margin:16px 0; }
 [hidden] { display:none!important; }
 @media(prefers-color-scheme:dark) { :root { --bg:#111113; --ink:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --accent:#f4f4f5; --on-accent:#111113; } }
@@ -33,6 +33,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 <section id="signedIn" hidden>
   <div class="card">
     <div class="hint">Model: <span id="model"></span>. Conversation nicknames and the model picker arrive in a later version.</div>
+    <button id="test" class="quiet">Send test message (checks the whole round trip)</button>
     <button id="signout" class="quiet">Sign out (removes the key and conversations)</button>
   </div>
 </section>
@@ -45,7 +46,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
   const say = (text) => { $("status").textContent = text; };
   async function send(message) {
     const result = await Pebble.sendMessage("plugin", message);
-    if (result.error) throw new Error(result.error);
+    if (result.error) throw new Error(result.error + (result.code ? " (" + result.code + ")" : ""));
     return result;
   }
   // Every action reports its outcome: a handler returns a success message, and every
@@ -78,6 +79,11 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     await send({ type: "save_key", key: $("key").value });
     $("key").value = "";
     return "API key saved.";
+  }));
+  $("test").addEventListener("click", () => run(async () => {
+    say("Sending a test message to Mistral…");
+    const result = await send({ type: "test" });
+    return "Test ok, Mistral answered: " + result.reply + " (" + result.ms + " ms)";
   }));
   $("signout").addEventListener("click", () => run(async () => {
     await send({ type: "sign_out" });

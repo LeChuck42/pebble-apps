@@ -3,9 +3,14 @@
 // Forked from the Grok Bot plugin (coredevices/pebble-apps).
 //
 // Phase 1: real transport (POST /v1/chat/completions), local conversation store, send returns
-// the answer in the receipt when it lands inside the host's 20s action limit, read_mistral
+// the reply in the receipt's text when it lands inside the host's 20s action limit, read_mistral
 // serves stored replies. Settings flow (model picker, default conversation, nicknames) is
 // Phase 2-3; this phase has one implicit conversation and an API-key settings page.
+//
+// Host contract (per the plugin guide and grok-bot/claude):
+// - actions are invoked with { action, args }; the receipt's "text" is what the watch shows.
+// - source handlers answer { validUntilMs, instances: [{ instanceId, properties: {<shape>: ...}}] }.
+// - console.log lines surface in `pebble logs` (and the phone app's developer logs).
 
 var API_URL = "https://api.mistral.ai";
 var CHAT_URL = API_URL + "/v1/chat/completions";
@@ -23,6 +28,8 @@ var MAX_MESSAGE = 16000;
 var DEFAULT_MODEL = "mistral-5-flash";
 var DEFAULT_MAX_TOKENS = 500;
 var DEFAULT_SYSTEM_PROMPT = "You are a voice assistant on a smartwatch. Answer in at most 3 short sentences, plain text only, no markdown, no lists, no emoji.";
+// The settings page's test message: one word, so the round trip is quick and the outcome obvious.
+var TEST_MESSAGE = "Reply with the single word: ready.";
 // Whole-request budgets, under the host's 20s limit per plugin request. Measured completion
 // latency at max_tokens=500: 0.8-1.4s typical, ~9s worst case.
 var SEND_BUDGET_MS = 19000;
@@ -115,7 +122,10 @@ function requestMessages(conversation, systemPrompt) {
 
 // --- transport ---
 
+// Logs carry paths, statuses, byte counts and timings only: never the key, never message text.
 function apiFetch(fetch, key, url, body) {
+  var started = Date.now();
+  var path = url.replace(/^https:\/\/[^/]+/, "");
   var options = {
     method: body ? "POST" : "GET",
     headers: {
@@ -132,8 +142,12 @@ function apiFetch(fetch, key, url, body) {
         if (text) {
           try { parsed = JSON.parse(text); } catch (e) { parsed = null; }
         }
-        if (response.ok) return parsed;
+        if (response.ok) {
+          console.log("Mistral " + path + ": HTTP " + response.status + ", " + text.length + " bytes, " + (Date.now() - started) + " ms");
+          return parsed;
+        }
         var detail = parsed && parsed.detail ? String(parsed.detail) : "";
+        console.error("Mistral " + path + " failed: HTTP " + response.status + (detail ? " (" + detail.slice(0, 120) + ")" : ""));
         if (response.status === 401) {
           throw new PluginError("AUTH_FAILED", "Mistral rejected your API key. Check it in the plugin's settings.");
         }
@@ -142,7 +156,9 @@ function apiFetch(fetch, key, url, body) {
         }
         throw new PluginError("API_ERROR", "Mistral returned an error (" + response.status + ")." + (detail ? " " + detail.slice(0, 120) : ""));
       });
-    }, function () {
+    }, function (e) {
+      var what = (e && (e.code || e.name)) || "error";
+      console.error("Mistral " + path + " failed: " + what);
       throw new PluginError("NETWORK", "Could not reach Mistral. Check your phone's connection.");
     });
 }
@@ -201,16 +217,22 @@ function createService(secureCache, fetch, localStorage) {
     });
   }
 
-  // Sends the message, stores the exchange, and returns the answer in the receipt when the
+  // Sends the message, stores the exchange, and returns the reply in the receipt's text when the
   // completion lands inside the host's action limit; read_mistral serves it afterwards otherwise.
-  function send(request) {
-    var message = request && request.message;
+  // Lengths and timings are logged, never the message or reply text.
+  function send(args) {
+    var message = args && args.message;
+    var chatId = args && args.chat_id;
     if (typeof message !== "string" || !message || message.length > MAX_MESSAGE) {
       return Promise.reject(new PluginError("BAD_REQUEST", "Invalid message."));
     }
+    console.log("Mistral send: message " + message.length + " chars, chat_id " + (chatId ? "set" : "none"));
     var started = Date.now();
     return requireKey().then(function (key) {
       var conversations = loadConversations(localStorage);
+      // Phase 1 has one implicit conversation, so chat_id resolves to it whatever it names;
+      // multi-conversation resolution arrives in Phase 2.
+      var isNew = !findConversation(conversations, DEFAULT_CONVERSATION_ID);
       var conversation = ensureConversation(conversations, DEFAULT_CONVERSATION_ID, DEFAULT_CONVERSATION_TITLE);
       appendMessage(conversation, "user", message);
       var messages = requestMessages(conversation, DEFAULT_SYSTEM_PROMPT);
@@ -221,12 +243,25 @@ function createService(secureCache, fetch, localStorage) {
       }).then(function (reply) {
         appendMessage(conversation, "assistant", reply);
         saveConversations(localStorage, conversations);
-        return {
+        console.log("Mistral send: reply " + reply.length + " chars after " + (Date.now() - started) + " ms");
+        // The receipt the host contract expects: "text" is what the watch shows or speaks,
+        // "semanticResult" the structured MESSAGE_SENT record grok-bot and claude also emit.
+        var receipt = {
+          text: "Mistral: " + reply,
+          semanticResult: JSON.stringify({
+            type: "MESSAGE_SENT",
+            recipientName: DEFAULT_CONVERSATION_TITLE,
+            text: message,
+            contactId: conversation.id
+          }),
           sent: true,
           conversationId: conversation.id,
           reply: reply,
           ms: Date.now() - started
         };
+        // The first send created the conversation, so agent/chats subscriptions should re-read.
+        if (isNew) receipt.refreshed = ["agent/chats"];
+        return receipt;
       }, function (error) {
         // The send failed: roll the unanswered user message back out of the history, and drop
         // the conversation entirely when that leaves it empty (a failed first send must not
@@ -241,10 +276,11 @@ function createService(secureCache, fetch, localStorage) {
     });
   }
 
-  // Returns the assistant's stored replies for the conversation, oldest first.
-  function read(request) {
+  // Returns the assistant's stored replies for the conversation, oldest first, in the host's
+  // result shape: "text" is what the watch shows or speaks.
+  function read(args) {
+    var limit = args && args.limit;
     return requireKey().then(function () {
-      var limit = request && request.limit;
       if (typeof limit !== "number" || limit < 1) limit = 3;
       if (limit > 20) limit = 20;
       var conversations = loadConversations(localStorage);
@@ -255,7 +291,13 @@ function createService(secureCache, fetch, localStorage) {
           if (m.role === "assistant") replies.push(m.content);
         });
       }
-      return { conversationId: DEFAULT_CONVERSATION_ID, replies: replies.slice(-limit) };
+      var tail = replies.slice(-limit);
+      console.log("Mistral read: " + tail.length + " repl" + (tail.length === 1 ? "y" : "ies") + " of " + replies.length);
+      return {
+        text: tail.length ? "Mistral: " + tail.join("\n\n") : "Mistral has no replies yet.",
+        conversationId: DEFAULT_CONVERSATION_ID,
+        replies: tail
+      };
     });
   }
 
@@ -263,8 +305,12 @@ function createService(secureCache, fetch, localStorage) {
     if (!request || typeof request.action !== "string") {
       return Promise.reject(new PluginError("BAD_REQUEST", "Missing action."));
     }
-    if (request.action === "send_to_agent") return send(request);
-    if (request.action === "read_mistral") return read(request);
+    // The host invokes actions with { action, args } (the plugin guide's and grok-bot's shape);
+    // a flat request is accepted for direct callers and the unit tests. 0.2.2 read the
+    // parameters flat, so every host send failed with BAD_REQUEST before reaching the network.
+    var args = (request.args && typeof request.args === "object") ? request.args : request;
+    if (request.action === "send_to_agent") return send(args);
+    if (request.action === "read_mistral") return read(args);
     return Promise.reject(new PluginError("UNKNOWN_ACTION", "Unknown action: " + request.action));
   }
 
@@ -276,15 +322,32 @@ function createService(secureCache, fetch, localStorage) {
     var item = request && request.item;
     if (item === "configured") {
       return apiKey().then(function (key) {
-        return { configured: !!key, name: key ? "Mistral" : null };
+        // The instances shape the host checks against the manifest; a missing or malformed
+        // property is dropped, and the guide says Index keys off this boolean.
+        return {
+          validUntilMs: Date.now() + 60000,
+          instances: [{
+            instanceId: "mistral",
+            properties: {
+              name: { shortText: { text: DEFAULT_CONVERSATION_TITLE } },
+              configured: {
+                boolean: { value: !!key },
+                shortText: { text: key ? "Connected" : "Add your API key in settings" }
+              }
+            }
+          }]
+        };
       });
     }
     if (item === "chats") {
       return apiKey().then(function (key) {
         var conversations = key ? loadConversations(localStorage) : [];
-        return conversations.map(function (c) {
-          return { instanceId: c.id, name: c.title };
-        });
+        return {
+          validUntilMs: Date.now() + 900000,
+          instances: conversations.map(function (c) {
+            return { instanceId: c.id, properties: { name: { shortText: { text: c.title } } } };
+          })
+        };
       });
     }
     return Promise.reject(new PluginError("UNKNOWN_ITEM", "Unknown source item: " + item));
@@ -323,6 +386,23 @@ function createService(secureCache, fetch, localStorage) {
         return { configured: false };
       });
     }
+    if (type === "test") {
+      // The settings page's on-watch request/response log: one real round trip whose outcome
+      // (reply or error, with timing) is shown right in the page.
+      return requireKey().then(function (key) {
+        var started = Date.now();
+        return completeChat(fetch, key, {
+          model: DEFAULT_MODEL,
+          messages: [
+            { role: "system", content: DEFAULT_SYSTEM_PROMPT },
+            { role: "user", content: TEST_MESSAGE }
+          ],
+          max_tokens: DEFAULT_MAX_TOKENS
+        }).then(function (reply) {
+          return { ok: true, reply: reply, ms: Date.now() - started, model: DEFAULT_MODEL };
+        });
+      });
+    }
     throw new PluginError("UNKNOWN_CONFIG", "Unknown settings request: " + type);
   }
 
@@ -355,7 +435,7 @@ if (typeof Pebble !== "undefined") {
     } catch (error) {
       var safe = safeError(error);
       console.error("Mistral settings " + (message && message.type) + " failed: " + safe.code);
-      respond({ error: safe.message });
+      respond({ error: safe.message, code: safe.code });
     }
   });
 }
@@ -371,4 +451,3 @@ if (typeof module !== "undefined") {
     DEFAULT_MODEL: DEFAULT_MODEL
   };
 }
-

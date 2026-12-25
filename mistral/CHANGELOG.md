@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.3
+
+Fixed the host's action/source/result contract: WISP's send_to_agent never reached the API.
+
+- 0.2.2 read the action's parameters flat (`request.message`), but the host invokes actions with
+  `{ action, args }` (the plugin guide, grok-bot and claude all use this shape), so every WISP
+  send failed with BAD_REQUEST before any network call. The two api.mistral.ai accesses the phone
+  app listed were the settings page's key validations, not chat requests. Actions now read
+  `request.args` (the flat form still works for direct callers and tests).
+- Action receipts must carry a `text` field (what the watch shows or speaks); 0.2.2's
+  `{sent, conversationId, reply}` was undisplayable even when the API answered. send_to_agent now
+  returns `{text: "Mistral: <answer>", semanticResult: MESSAGE_SENT, ...}` and read_mistral
+  returns `{text: "Mistral: <replies>"}`, matching grok-bot's result shapes.
+- Sources must answer `{validUntilMs, instances: [{instanceId, properties: {<shape>}}]}`;
+  0.2.2 returned bare objects and arrays, which the host drops. agent/configured now serves the
+  boolean Index keys off, agent/chats serves one instance per conversation. A first send adds
+  `refreshed: ["agent/chats"]` to the receipt so subscriptions re-read.
+- Logging: paths, statuses, byte counts and timings are logged to `pebble logs` (never the key,
+  message or reply text), grok-bot style.
+- Settings: a "Send test message" button runs a real chat/completions round trip and shows the
+  reply with timing (or the error and its code) right in the status line: the on-watch
+  request/response log. Config errors now carry their code to the page.
+- Tests: 34 (was 24), all green. New suites pin the host invocation shape (`{action, args}`),
+  the receipt/result `text` contract, the instances source shape, the settings test round trip,
+  and the test button's success/error rendering. Live-verified against the API with
+  Promise-returning storage: save, test, two-turn send, read, sources, sign out.
+
 ## 0.2.2
 
 Fixed configured-state handling against the host's asynchronous secureStorage.

@@ -1,7 +1,7 @@
 {
   "name": "mistral",
   "author": "LeChuck42",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -62,7 +62,7 @@
       "actions": [
         {
           "name": "send_to_agent",
-          "description": "Send the user's message to Mistral. Use when the user says \"tell Mistral ...\" or names a conversation or nickname (e.g. \"send to work ...\"). chat_id is an instanceId from agent/chats, a nickname, or a conversation title; omit it to use the default conversation chosen in settings. Returns a delivery receipt with the answer when it arrives within the action limit; use read_mistral later otherwise. Do not automatically retry an uncertain delivery. When the user names a conversation (\"tell the work chat to ...\"), put that name in chat_id and only the request in message.",
+          "description": "Send the user's message to Mistral. Use when the user says \"tell Mistral ...\" or asks Mistral a question. chat_id is an instanceId from agent/chats, a nickname or a conversation name; omit it to use the default conversation. Returns Mistral's reply in the receipt's text when it completes within the action limit; use read_mistral later to hear stored replies again. Do not automatically retry an uncertain delivery. When the user names a conversation (\"tell the work chat to ...\"), put that name in chat_id and only the request in message.",
           "parameters": {
             "type": "object",
             "properties": {
