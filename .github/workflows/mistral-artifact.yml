@@ -3,7 +3,9 @@ name: Mistral plugin artifact
 on:
   push:
     branches: [mistral-plugin]
-    paths: ['mistral/**']
+    paths:
+      - 'mistral/**'
+      - '.github/workflows/mistral-artifact.yml'
 
 permissions:
   contents: read

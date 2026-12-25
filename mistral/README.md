@@ -13,7 +13,9 @@ per-action limit.
 
 ## Status
 
-Phase 0 scaffold: manifest, plugin skeleton, settings placeholder, first test suite.
+Phase 0 scaffold: manifest, plugin skeleton, settings placeholder, unit tests. Upstream `check.yml`
+builds and validates the manifest on PRs; `.github/workflows/mistral-artifact.yml` uploads the built
+pbw as a downloadable artifact on every push to this branch.
 
 | Area | Status |
 | --- | --- |
