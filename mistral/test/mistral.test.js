@@ -25,8 +25,8 @@ test("manifest declares the mistral agent contract", function () {
   assert.equal(manifest.name, "mistral");
   var actions = manifest.pebble.plugin.actions.map(function (a) { return a.name; }).sort();
   assert.deepEqual(actions, ["read_mistral", "send_to_agent"]);
-  var sources = manifest.pebble.plugin.sources.map(function (s) { return s.items.join("/"); }).sort();
-  assert.deepEqual(sources, ["agent/chats", "agent/configured"].sort());
+  var sources = manifest.pebble.plugin.sources.map(function (s) { return s.category + "/" + s.items.join("/"); }).sort();
+  assert.deepEqual(sources, ["agent/chats", "agent/configured"]);
   var domains = [];
   manifest.pebble.usesPermissions.forEach(function (p) { domains = domains.concat(p.parameters.domains); });
   assert.deepEqual(domains, ["api.mistral.ai"]);
@@ -89,4 +89,4 @@ test("corrupt conversation storage degrades to an empty list", async function ()
   assert.deepEqual(service.source({ item: "chats" }), []);
   stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify({ no: "array" }));
   assert.deepEqual(service.source({ item: "chats" }), []);
-});
+})
