@@ -2,10 +2,10 @@
 // reads the answers back. Conversations live on the phone: chat.mistral.ai has no public API.
 // Forked from the Grok Bot plugin (coredevices/pebble-apps).
 //
-// Phase 1: real transport (POST /v1/chat/completions), local conversation store, send returns
-// the reply in the receipt's text when it lands inside the host's 20s action limit, read_mistral
-// serves stored replies. Settings flow (model picker, default conversation, nicknames) is
-// Phase 2-3; this phase has one implicit conversation and an API-key settings page.
+// Phase 2: multiple conversations. chat_id resolves exact id > exact title > unique partial
+// title (grok-bot's targetBot pattern); "new" (or the spoken "start a new chat ...") creates a
+// fresh conversation; without a chat_id the default conversation from settings, else the most
+// recently used one, answers. Settings manage conversations: rename, default, delete, create.
 //
 // Host contract (per the plugin guide and grok-bot/claude):
 // - actions are invoked with { action, args }; the receipt's "text" is what the watch shows.
@@ -19,12 +19,18 @@ var MODELS_URL = API_URL + "/v1/models";
 var KEY = "mistral.connection.v1";
 // Conversations, in plain storage: not secret, and a broken cache must never fail a request.
 var CONVERSATIONS_KEY = "mistral.conversations.v1";
-// Phase 1 keeps a single implicit conversation; multi-conversation arrives in Phase 2.
+// The default conversation's id, in plain storage; cleared when the conversation disappears.
+var DEFAULT_KEY = "mistral.default.v1";
+// The Phase 1 implicit conversation, kept as the first one's id for continuity.
 var DEFAULT_CONVERSATION_ID = "main";
 var DEFAULT_CONVERSATION_TITLE = "Mistral";
+// The magic chat_id that starts a new conversation, and the prefix of generated ids.
+var NEW_ID = "new";
+var NEW_PREFIX = "c";
 // Messages kept per conversation, oldest dropped. Bounds request size and cost.
 var HISTORY_CAP = 20;
 var MAX_MESSAGE = 16000;
+var MAX_TITLE = 60;
 var DEFAULT_MODEL = "mistral-5-flash";
 var DEFAULT_MAX_TOKENS = 500;
 var DEFAULT_SYSTEM_PROMPT = "You are a voice assistant on a smartwatch. Answer in at most 3 short sentences, plain text only, no markdown, no lists, no emoji.";
@@ -52,8 +58,19 @@ function safeError(error) {
 
 // --- conversation store ---
 
+// Strictly increasing, so conversations created in the same millisecond (or in tests) still get
+// distinct ids and a stable most-recent-first order. Purely a monotonicity guard, not state.
+var lastStamp = 0;
+function nowStamp() {
+  var t = Date.now();
+  if (t <= lastStamp) t = lastStamp + 1;
+  lastStamp = t;
+  return t;
+}
+
 function emptyConversation(id, title) {
-  return { id: id, title: title, createdAt: Date.now(), history: [] };
+  var stamp = nowStamp();
+  return { id: id, title: title, createdAt: stamp, updatedAt: stamp, history: [] };
 }
 
 // Corrupt or unexpected storage degrades to an empty list instead of failing the request.
@@ -70,6 +87,7 @@ function loadConversations(localStorage) {
         id: c.id,
         title: c.title,
         createdAt: typeof c.createdAt === "number" ? c.createdAt : 0,
+        updatedAt: typeof c.updatedAt === "number" ? c.updatedAt : (typeof c.createdAt === "number" ? c.createdAt : 0),
         history: c.history.filter(function (m) {
           return m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string";
         })
@@ -93,16 +111,51 @@ function findConversation(conversations, id) {
   return null;
 }
 
-function ensureConversation(conversations, id, title) {
-  var found = findConversation(conversations, id);
-  if (found) return found;
-  var fresh = emptyConversation(id, title);
+function loadDefaultId(localStorage) {
+  try {
+    return localStorage.getItem(DEFAULT_KEY) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveDefaultId(localStorage, id) {
+  try {
+    if (id) localStorage.setItem(DEFAULT_KEY, id);
+    else localStorage.removeItem(DEFAULT_KEY);
+  } catch (e) { /* a default that won't persist just falls back to the latest */ }
+}
+
+// Titles name one conversation, like grok-bot's nicknames: a new one with a taken name gets a
+// numbered suffix instead of creating an ambiguity the resolver would have to refuse.
+function uniqueTitle(conversations, title) {
+  var taken = function (t) {
+    return conversations.some(function (c) { return c.title.toLowerCase() === t.toLowerCase(); });
+  };
+  if (!taken(title)) return title;
+  for (var n = 2; n < 100; n++) {
+    var candidate = title + " " + n;
+    if (!taken(candidate)) return candidate;
+  }
+  return title + " " + Date.now().toString(36);
+}
+
+function createConversation(conversations, id, title) {
+  var fresh = emptyConversation(id || NEW_PREFIX + nowStamp().toString(36), uniqueTitle(conversations, title || "New chat"));
   conversations.push(fresh);
   return fresh;
 }
 
+// A new conversation is titled by its first message, like chat apps do, cut at a word boundary.
+function titleFromMessage(message) {
+  var t = String(message).replace(/\s+/g, " ").trim();
+  if (t.length > 40) t = t.slice(0, 40).replace(/\s+\S*$/, "");
+  return t || "New chat";
+}
+
 function appendMessage(conversation, role, content) {
   conversation.history.push({ role: role, content: content });
+  conversation.updatedAt = nowStamp();
   while (conversation.history.length > HISTORY_CAP) conversation.history.shift();
 }
 
@@ -118,6 +171,59 @@ function requestMessages(conversation, systemPrompt) {
     else out.push({ role: m.role, content: m.content });
   }
   return out;
+}
+
+// --- chat_id resolution (grok-bot's targetBot pattern) ---
+
+// chat_id is a conversation id from agent/chats, its title, or a unique part of its title.
+function resolveConversation(conversations, chatId) {
+  var query = String(chatId).trim();
+  var byId = findConversation(conversations, query);
+  if (byId) return byId;
+  var q = query.toLowerCase();
+  var exact = conversations.filter(function (c) { return c.title.toLowerCase() === q; });
+  if (exact.length) return exact[0];
+  var partial = conversations.filter(function (c) { return c.title.toLowerCase().indexOf(q) >= 0; });
+  if (partial.length === 1) return partial[0];
+  var said = query.slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+  throw new PluginError("INVALID_ARGS", partial.length
+    ? "Several conversations match \u201c" + said + "\u201d. Use the exact title or the id from agent/chats."
+    : "No conversation matches \u201c" + said + "\u201d. Choose one from agent/chats or in settings.");
+}
+
+// Without a chat_id: the default conversation from settings, else the most recently used one.
+function defaultConversation(conversations, preferredId) {
+  if (preferredId) {
+    var found = findConversation(conversations, preferredId);
+    if (found) return found;
+  }
+  var latest = null;
+  conversations.forEach(function (c) {
+    if (!latest || (c.updatedAt || 0) > (latest.updatedAt || 0)) latest = c;
+  });
+  return latest;
+}
+
+// --- spoken forms, parsed only when the host passed no chat_id (grok-bot/claude pattern) ---
+
+// "start a new chat: <prompt>" (or "new conversation ...") spoken as the message itself.
+var START_NEW = /^\s*(?:please\s+)?(?:start\s+)?(?:a\s+)?new\s+(?:mistral\s+)?(?:chat|conversation|session)\b[\s:,.-]*/i;
+function parseStartNew(message) {
+  var match = START_NEW.exec(message);
+  var prompt = match ? message.slice(match[0].length).trim() : "";
+  return prompt ? { prompt: prompt } : null;
+}
+
+// "tell [the] [mistral] <name> chat to <prompt>" (or "... chat: <prompt>"), when the host didn't
+// pick a chat_id. "to", ":" or "," must follow the noun, so "ask about the login chat bug" stays a
+// message; only the start is searched and the name is capped, so a long message can't be slow.
+var TELL_CHAT = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(?:mistral\s+)?(\S[^\n]{0,59}?)\s+(?:chat|conversation|session)(?:\s+to\s+|\s*[:,]\s*)/i;
+// Names that are not a destination: the words the regex could peel off, and the creation word.
+var NOT_A_NAME = ["the", "new", "mistral", "chat", "conversation", "session"];
+function parseTellChat(message) {
+  var match = TELL_CHAT.exec(message.slice(0, 200));
+  var name = match ? match[1].trim() : "", prompt = match ? message.slice(match[0].length).trim() : "";
+  return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name: name, prompt: prompt } : null;
 }
 
 // --- transport ---
@@ -226,14 +332,40 @@ function createService(secureCache, fetch, localStorage) {
     if (typeof message !== "string" || !message || message.length > MAX_MESSAGE) {
       return Promise.reject(new PluginError("BAD_REQUEST", "Invalid message."));
     }
+    if (chatId !== undefined && chatId !== null && typeof chatId !== "string") {
+      return Promise.reject(new PluginError("INVALID_ARGS", "Name a conversation."));
+    }
+    chatId = chatId ? chatId.trim() : "";
     console.log("Mistral send: message " + message.length + " chars, chat_id " + (chatId ? "set" : "none"));
     var started = Date.now();
     return requireKey().then(function (key) {
       var conversations = loadConversations(localStorage);
-      // Phase 1 has one implicit conversation, so chat_id resolves to it whatever it names;
-      // multi-conversation resolution arrives in Phase 2.
-      var isNew = !findConversation(conversations, DEFAULT_CONVERSATION_ID);
-      var conversation = ensureConversation(conversations, DEFAULT_CONVERSATION_ID, DEFAULT_CONVERSATION_TITLE);
+      // Spoken forms, only when the host didn't pass a chat_id: "start a new chat ..." and
+      // "tell the <name> chat to ..." went to the default conversation with the whole sentence
+      // in grok-bot until these were parsed out (MOB lessons ported from grok-bot/claude).
+      if (!chatId) {
+        var spokenNew = parseStartNew(message);
+        if (spokenNew) { chatId = NEW_ID; message = spokenNew.prompt; }
+        else {
+          var spokenNamed = parseTellChat(message);
+          if (spokenNamed) { chatId = spokenNamed.name; message = spokenNamed.prompt; }
+        }
+      }
+      var isNew = false, conversation;
+      if (chatId === NEW_ID) {
+        conversation = createConversation(conversations, null, titleFromMessage(message));
+        isNew = true;
+      } else if (chatId) {
+        conversation = resolveConversation(conversations, chatId);
+      } else {
+        conversation = defaultConversation(conversations, loadDefaultId(localStorage));
+        if (!conversation) {
+          // The implicit first conversation keeps the Phase 1 name; conversations started with
+          // "new" take their title from the first message, like chat apps do.
+          conversation = createConversation(conversations, DEFAULT_CONVERSATION_ID, DEFAULT_CONVERSATION_TITLE);
+          isNew = true;
+        }
+      }
       appendMessage(conversation, "user", message);
       var messages = requestMessages(conversation, DEFAULT_SYSTEM_PROMPT);
       return completeChat(fetch, key, {
@@ -250,7 +382,7 @@ function createService(secureCache, fetch, localStorage) {
           text: "Mistral: " + reply,
           semanticResult: JSON.stringify({
             type: "MESSAGE_SENT",
-            recipientName: DEFAULT_CONVERSATION_TITLE,
+            recipientName: conversation.title,
             text: message,
             contactId: conversation.id
           }),
@@ -259,15 +391,15 @@ function createService(secureCache, fetch, localStorage) {
           reply: reply,
           ms: Date.now() - started
         };
-        // The first send created the conversation, so agent/chats subscriptions should re-read.
+        // A new conversation changed the agent/chats list, so its subscriptions re-read.
         if (isNew) receipt.refreshed = ["agent/chats"];
         return receipt;
       }, function (error) {
-        // The send failed: roll the unanswered user message back out of the history, and drop
-        // the conversation entirely when that leaves it empty (a failed first send must not
-        // leave an empty entry in agent/chats).
+        // The send failed: roll the unanswered user message back out of the history. A
+        // conversation this send created is dropped again, so a failed first send leaves no
+        // empty entry in agent/chats; one the user made in settings survives to be retried.
         conversation.history = conversation.history.slice(0, -1);
-        if (!conversation.history.length) {
+        if (!conversation.history.length && isNew) {
           conversations.splice(conversations.indexOf(conversation), 1);
         }
         saveConversations(localStorage, conversations);
@@ -276,15 +408,21 @@ function createService(secureCache, fetch, localStorage) {
     });
   }
 
-  // Returns the assistant's stored replies for the conversation, oldest first, in the host's
-  // result shape: "text" is what the watch shows or speaks.
+  // Returns the conversation's stored replies, oldest first, in the host's result shape:
+  // "text" is what the watch shows or speaks.
   function read(args) {
     var limit = args && args.limit;
+    var chatId = args && args.chat_id;
+    if (chatId !== undefined && chatId !== null && typeof chatId !== "string") {
+      return Promise.reject(new PluginError("INVALID_ARGS", "Name a conversation."));
+    }
     return requireKey().then(function () {
       if (typeof limit !== "number" || limit < 1) limit = 3;
       if (limit > 20) limit = 20;
       var conversations = loadConversations(localStorage);
-      var conversation = findConversation(conversations, DEFAULT_CONVERSATION_ID);
+      var conversation = null;
+      if (chatId && chatId.trim()) conversation = resolveConversation(conversations, chatId);
+      else conversation = defaultConversation(conversations, loadDefaultId(localStorage));
       var replies = [];
       if (conversation) {
         conversation.history.forEach(function (m) {
@@ -294,8 +432,8 @@ function createService(secureCache, fetch, localStorage) {
       var tail = replies.slice(-limit);
       console.log("Mistral read: " + tail.length + " repl" + (tail.length === 1 ? "y" : "ies") + " of " + replies.length);
       return {
-        text: tail.length ? "Mistral: " + tail.join("\n\n") : "Mistral has no replies yet.",
-        conversationId: DEFAULT_CONVERSATION_ID,
+        text: tail.length ? conversation.title + ": " + tail.join("\n\n") : "Mistral has no replies yet.",
+        conversationId: conversation ? conversation.id : null,
         replies: tail
       };
     });
@@ -306,8 +444,7 @@ function createService(secureCache, fetch, localStorage) {
       return Promise.reject(new PluginError("BAD_REQUEST", "Missing action."));
     }
     // The host invokes actions with { action, args } (the plugin guide's and grok-bot's shape);
-    // a flat request is accepted for direct callers and the unit tests. 0.2.2 read the
-    // parameters flat, so every host send failed with BAD_REQUEST before reaching the network.
+    // a flat request is accepted for direct callers and the unit tests.
     var args = (request.args && typeof request.args === "object") ? request.args : request;
     if (request.action === "send_to_agent") return send(args);
     if (request.action === "read_mistral") return read(args);
@@ -353,12 +490,37 @@ function createService(secureCache, fetch, localStorage) {
     return Promise.reject(new PluginError("UNKNOWN_ITEM", "Unknown source item: " + item));
   }
 
+  // What the settings page shows: the connection state plus the conversation list, most
+  // recently used first, with the default already resolved to a live conversation.
+  function statusPayload(key) {
+    var conversations = key ? loadConversations(localStorage) : [];
+    var defaultId = loadDefaultId(localStorage);
+    if (defaultId && !findConversation(conversations, defaultId)) defaultId = null;
+    return {
+      configured: !!key,
+      model: DEFAULT_MODEL,
+      defaultId: defaultId,
+      conversations: conversations.map(function (c) {
+        return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
+      }).sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })
+    };
+  }
+
+  function checkTitle(title) {
+    if (typeof title !== "string" || !title.trim()) {
+      throw new PluginError("INVALID_ARGS", "Enter a conversation name.");
+    }
+    title = title.trim();
+    if (title.length > MAX_TITLE) {
+      throw new PluginError("INVALID_ARGS", "Use a name of at most " + MAX_TITLE + " characters.");
+    }
+    return title;
+  }
+
   function config(message) {
     var type = message && message.type;
     if (type === "status") {
-      return apiKey().then(function (key) {
-        return { configured: !!key, model: DEFAULT_MODEL };
-      });
+      return apiKey().then(statusPayload);
     }
     if (type === "save_key") {
       var key = message.key;
@@ -369,7 +531,7 @@ function createService(secureCache, fetch, localStorage) {
         // Await the host's write: with an async secureStorage, the status read that follows
         // must not race an unfinished setItem.
         return Promise.resolve(secureCache.setItem(KEY, key)).then(function () {
-          return { configured: true, model: DEFAULT_MODEL, models: models };
+          return statusPayload(key);
         });
       }, function (error) {
         // Only an authentication failure means the key itself is bad; rate limits,
@@ -383,7 +545,8 @@ function createService(secureCache, fetch, localStorage) {
     if (type === "sign_out") {
       return Promise.resolve(secureCache.removeItem(KEY)).then(function () {
         try { localStorage.removeItem(CONVERSATIONS_KEY); } catch (e) {}
-        return { configured: false };
+        saveDefaultId(localStorage, null);
+        return statusPayload(null);
       });
     }
     if (type === "test") {
@@ -401,6 +564,36 @@ function createService(secureCache, fetch, localStorage) {
         }).then(function (reply) {
           return { ok: true, reply: reply, ms: Date.now() - started, model: DEFAULT_MODEL };
         });
+      });
+    }
+    // Conversation management from settings: create, rename, pick the default, delete.
+    if (type === "create_conversation" || type === "rename" || type === "set_default" || type === "delete_conversation") {
+      return requireKey().then(function (key) {
+        var conversations = loadConversations(localStorage);
+        if (type === "create_conversation") {
+          var title = message.title === undefined || message.title === null ? "New chat" : checkTitle(message.title);
+          createConversation(conversations, null, title);
+        } else {
+          var target = findConversation(conversations, message.id);
+          if (!target) throw new PluginError("INVALID_ARGS", "That conversation no longer exists. Reopen these settings.");
+          if (type === "rename") {
+            var renamed = checkTitle(message.title);
+            // A title names one conversation, like grok-bot's nicknames; a taken name is refused
+            // rather than creating an ambiguity the resolver would have to guess around.
+            var clash = conversations.some(function (c) {
+              return c !== target && c.title.toLowerCase() === renamed.toLowerCase();
+            });
+            if (clash) throw new PluginError("INVALID_ARGS", "\u201c" + renamed + "\u201d is already another conversation\u2019s name. Choose another.");
+            target.title = renamed;
+          } else if (type === "set_default") {
+            saveDefaultId(localStorage, target.id);
+          } else {
+            conversations.splice(conversations.indexOf(target), 1);
+            if (loadDefaultId(localStorage) === target.id) saveDefaultId(localStorage, null);
+          }
+        }
+        saveConversations(localStorage, conversations);
+        return statusPayload(key);
       });
     }
     throw new PluginError("UNKNOWN_CONFIG", "Unknown settings request: " + type);
@@ -429,9 +622,15 @@ if (typeof Pebble !== "undefined") {
       respond.error(safe.code, safe.message);
     }
   });
+  // Settings changes that alter the conversation list (or access to it) tell the host to re-read
+  // agent/chats subscriptions; sends do the same through the receipt's "refreshed" field.
+  var CHATS_CHANGING = { save_key: true, sign_out: true, create_conversation: true, rename: true, set_default: true, delete_conversation: true };
   Pebble.registerConfigHandler(async function (message, respond) {
     try {
       respond(await service.config(message));
+      if (message && CHATS_CHANGING[message.type] && typeof Pebble.refreshSources === "function") {
+        Pebble.refreshSources(["agent/chats"]);
+      }
     } catch (error) {
       var safe = safeError(error);
       console.error("Mistral settings " + (message && message.type) + " failed: " + safe.code);
@@ -448,6 +647,12 @@ if (typeof module !== "undefined") {
     requestMessages: requestMessages,
     completeChat: completeChat,
     listModels: listModels,
-    DEFAULT_MODEL: DEFAULT_MODEL
+    resolveConversation: resolveConversation,
+    defaultConversation: defaultConversation,
+    parseStartNew: parseStartNew,
+    parseTellChat: parseTellChat,
+    titleFromMessage: titleFromMessage,
+    DEFAULT_MODEL: DEFAULT_MODEL,
+    NEW_ID: NEW_ID
   };
 }

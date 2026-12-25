@@ -483,27 +483,41 @@ function loadPage(fakeDocument, fakePebble) {
 function makePageEnv() {
   function makeEl(id) {
     return {
-      id: id, hidden: false, disabled: false, textContent: "", value: "", listeners: {},
+      id: id, hidden: false, disabled: false, textContent: "", value: "", checked: false,
+      type: "", name: "", className: "", title: "", listeners: {}, children: [], firstChild: null,
+      setAttribute: function () {},
       addEventListener: function (ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
-      fire: function (ev) { (this.listeners[ev] || []).forEach(function (fn) { fn({}); }); }
+      fire: function (ev) { (this.listeners[ev] || []).forEach(function (fn) { fn({}); }); },
+      appendChild: function (c) { this.children.push(c); c.parent = this; this.firstChild = this.children[0] || null; return c; },
+      removeChild: function (c) {
+        var i = this.children.indexOf(c);
+        if (i >= 0) this.children.splice(i, 1);
+        this.firstChild = this.children[0] || null;
+        return c;
+      }
     };
   }
   var els = {};
-  ["signedOut", "signedIn", "key", "save", "test", "signout", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
-  var interactive = [els.save, els.test, els.signout, els.key];
+  ["signedOut", "signedIn", "key", "save", "test", "signout", "newchat", "conversations", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
+  var interactive = [els.save, els.test, els.signout, els.newchat, els.key];
   var sent = [];
-  var state = { configured: false };
+  var state = { configured: false, defaultId: null, conversations: [] };
   var fakeDocument = {
     getElementById: function (id) { return els[id]; },
-    querySelectorAll: function (sel) { return sel === "button,input" ? interactive : []; }
+    querySelectorAll: function (sel) { return sel === "button,input" ? interactive : []; },
+    createElement: function (tag) { return makeEl("<" + tag + ">"); }
   };
   var fakePebble = {
     sendMessage: function (ns, message) {
       sent.push(message);
-      if (message.type === "status") return Promise.resolve({ configured: state.configured, model: "mistral-5-flash" });
+      if (message.type === "status") return Promise.resolve({ configured: state.configured, model: "mistral-5-flash", defaultId: state.defaultId, conversations: state.conversations });
       if (message.type === "save_key") { state.configured = true; return Promise.resolve({ configured: true }); }
-      if (message.type === "sign_out") { state.configured = false; return Promise.resolve({ configured: false }); }
+      if (message.type === "sign_out") { state.configured = false; state.defaultId = null; state.conversations = []; return Promise.resolve({ configured: false }); }
       if (message.type === "test") return Promise.resolve({ ok: true, reply: "ready", ms: 42 });
+      if (["create_conversation", "rename", "set_default", "delete_conversation"].indexOf(message.type) >= 0) {
+        // Mutations echo back a status payload, like the plugin does.
+        return Promise.resolve({ configured: state.configured, model: "mistral-5-flash", defaultId: state.defaultId, conversations: state.conversations });
+      }
       return Promise.reject(new Error("unexpected message " + JSON.stringify(message)));
     }
   };
@@ -580,4 +594,317 @@ test("settings page: save errors surface in the status line, nothing is silent",
   await tick();
   assert.equal(env.els.status.textContent, "Mistral rejected that API key.");
   assert.equal(env.els.save.disabled, false, "buttons re-enabled after failure");
+});
+
+
+// --- Phase 2: chat_id resolution and spoken forms ---
+
+test("parseStartNew: only a new-chat request with a prompt is a destination", function () {
+  assert.deepEqual(plugin.parseStartNew("start a new chat: what is 2+2?"), { prompt: "what is 2+2?" });
+  assert.deepEqual(plugin.parseStartNew("new conversation, remind me at five"), { prompt: "remind me at five" });
+  assert.equal(plugin.parseStartNew("what is a new chat"), null);
+  assert.equal(plugin.parseStartNew("start a new chat"), null, "no prompt means it was not parsed");
+  assert.equal(plugin.parseStartNew("start a new chat"), null);
+});
+
+test("parseTellChat: tell/ask <name> chat to/: <prompt>, and what stays a message", function () {
+  assert.deepEqual(plugin.parseTellChat("tell the work chat to remind me at five"), { name: "work", prompt: "remind me at five" });
+  assert.deepEqual(plugin.parseTellChat("ask work chat: status?"), { name: "work", prompt: "status?" });
+  assert.equal(plugin.parseTellChat("ask about the login chat bug"), null, "no to/:/, after the noun");
+  assert.equal(plugin.parseTellChat("tell the new chat to hi"), null, "new is a creation word, not a name");
+  assert.equal(plugin.parseTellChat("hello there"), null);
+});
+
+function seedConversations(stubs, conversations) {
+  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify(conversations));
+}
+
+test("chat_id resolves exact id, exact title, then unique partial title", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [{ role: "assistant", content: "from main" }] },
+    { id: "c1", title: "Work", createdAt: 2, updatedAt: 2, history: [{ role: "assistant", content: "from work" }] },
+    { id: "c2", title: "World news", createdAt: 3, updatedAt: 3, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("ok"), stubs.localStorage);
+  var byId = await service.action({ action: "read_mistral", args: { chat_id: "c1" } });
+  assert.deepEqual(byId.replies, ["from work"]);
+  var byTitle = await service.action({ action: "read_mistral", args: { chat_id: "Work" } });
+  assert.equal(byTitle.conversationId, "c1");
+  var byPartial = await service.action({ action: "read_mistral", args: { chat_id: "world" } });
+  assert.equal(byPartial.conversationId, "c2");
+  await assert.rejects(
+    service.action({ action: "read_mistral", args: { chat_id: "zzz" } }),
+    function (e) { return e.code === "INVALID_ARGS" && /No conversation matches/.test(e.message); }
+  );
+  // "o" is in both "Work" and "World news": ambiguous, refuse rather than guess.
+  await assert.rejects(
+    service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "o" } }),
+    function (e) { return e.code === "INVALID_ARGS" && /Several conversations match/.test(e.message); }
+  );
+});
+
+test("send resolves chat_id the same way as read", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "Work", createdAt: 2, updatedAt: 2, history: [{ role: "assistant", content: "old work reply" }] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("sure"), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "status?", chat_id: "work" } });
+  assert.equal(receipt.conversationId, "c1");
+  var read = await service.action({ action: "read_mistral", args: { chat_id: "c1" } });
+  assert.deepEqual(read.replies, ["old work reply", "sure"]);
+});
+
+// --- Phase 2: new conversations ---
+
+test("chat_id \"new\" starts a new conversation titled by its first message", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, okChat("fresh answer"), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "What is the weather in Berlin?", chat_id: "new" } });
+  assert.notEqual(receipt.conversationId, "main");
+  assert.deepEqual(receipt.refreshed, ["agent/chats"], "a new conversation refreshes agent/chats");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations.length, 1);
+  assert.equal(conversations[0].title, "What is the weather in Berlin?");
+  var semantic = JSON.parse(receipt.semanticResult);
+  assert.equal(semantic.recipientName, "What is the weather in Berlin?");
+  assert.equal(semantic.contactId, receipt.conversationId);
+  var chats = await service.source({ item: "chats" });
+  assert.equal(chats.instances.length, 1);
+  assert.equal(chats.instances[0].instanceId, receipt.conversationId);
+  assert.equal(chats.instances[0].properties.name.shortText.text, "What is the weather in Berlin?");
+});
+
+test("a very long first message is titled at a word boundary", function () {
+  var title = plugin.titleFromMessage("This is an extremely long question that goes on and on and should be cut somewhere nice please");
+  assert.ok(title.length <= 40);
+  assert.ok(/[^\s]$/.test(title), "title must not end mid-word: " + JSON.stringify(title));
+});
+
+test("spoken \"start a new chat ...\" creates the conversation and sends the prompt", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, okChat("four"), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "start a new chat: what is 2+2?" } });
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations.length, 1);
+  assert.equal(conversations[0].title, "what is 2+2?");
+  assert.equal(conversations[0].history[0].content, "what is 2+2?");
+  assert.equal(receipt.reply, "four");
+});
+
+test("spoken \"tell the work chat to ...\" routes without a chat_id", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "Work", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("noted"), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "tell the work chat to remind me at five" } });
+  assert.equal(receipt.conversationId, "c1");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations.length, 2, "no new conversation was created");
+  assert.equal(conversations[1].history[0].content, "remind me at five");
+});
+
+// --- Phase 2: the default conversation ---
+
+test("without a chat_id the default answers, else the most recently used", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 10, history: [] },
+    { id: "c1", title: "Work", createdAt: 2, updatedAt: 20, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("ok"), stubs.localStorage);
+  // No default set: the most recently used conversation answers.
+  var latest = await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  assert.equal(latest.conversationId, "c1");
+  // A chosen default wins.
+  await service.config({ type: "set_default", id: "main" });
+  var preferred = await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  assert.equal(preferred.conversationId, "main");
+  // A default pointing at a deleted conversation falls back to the latest.
+  await service.config({ type: "delete_conversation", id: "main" });
+  var status = await service.config({ type: "status" });
+  assert.equal(status.defaultId, null, "the default was cleared with its conversation");
+  var after = await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  assert.equal(after.conversationId, "c1");
+});
+
+test("the very first conversation is still \"main\" titled Mistral", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, okChat("ok"), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "hello there" } });
+  assert.equal(receipt.conversationId, "main");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations[0].title, "Mistral");
+  var read = await service.action({ action: "read_mistral", args: {} });
+  assert.equal(read.text, "Mistral: ok");
+});
+
+// --- Phase 2: settings conversation management ---
+
+test("settings: create, rename, default, delete manage the conversation list", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  var created = await service.config({ type: "create_conversation" });
+  assert.equal(created.conversations.length, 1);
+  assert.equal(created.conversations[0].title, "New chat");
+  var id = created.conversations[0].id;
+  // A second "New chat" gets a numbered title instead of an ambiguity.
+  var second = await service.config({ type: "create_conversation" });
+  assert.deepEqual(second.conversations.map(function (c) { return c.title; }), ["New chat 2", "New chat"]);
+  await service.config({ type: "rename", id: id, title: "  Projects  " });
+  var renamed = await service.config({ type: "status" });
+  assert.ok(renamed.conversations.some(function (c) { return c.title === "Projects"; }), "rename trims and applies");
+  await service.config({ type: "set_default", id: id });
+  assert.equal((await service.config({ type: "status" })).defaultId, id);
+  await service.config({ type: "delete_conversation", id: second.conversations[0].id });
+  var final = await service.config({ type: "status" });
+  assert.deepEqual(final.conversations.map(function (c) { return c.title; }), ["Projects"]);
+  assert.equal(final.defaultId, id, "deleting the other conversation kept the default");
+});
+
+test("settings: conversation edits validate their input", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  await service.config({ type: "create_conversation" });
+  var id = (await service.config({ type: "status" })).conversations[0].id;
+  await assert.rejects(service.config({ type: "rename", id: id, title: "   " }), function (e) { return e.code === "INVALID_ARGS"; });
+  await assert.rejects(service.config({ type: "rename", id: id, title: "x".repeat(61) }), function (e) { return e.code === "INVALID_ARGS"; });
+  await assert.rejects(service.config({ type: "rename", id: "ghost", title: "Nope" }), function (e) { return e.code === "INVALID_ARGS"; });
+  await assert.rejects(service.config({ type: "set_default", id: "ghost" }), function (e) { return e.code === "INVALID_ARGS"; });
+  await assert.rejects(service.config({ type: "delete_conversation", id: "ghost" }), function (e) { return e.code === "INVALID_ARGS"; });
+  // A taken name is refused rather than creating an ambiguity.
+  await service.config({ type: "rename", id: id, title: "Projects" });
+  await service.config({ type: "create_conversation", title: "Other" });
+  var other = (await service.config({ type: "status" })).conversations.find(function (c) { return c.title === "Other"; });
+  await assert.rejects(service.config({ type: "rename", id: other.id, title: "projects" }), function (e) {
+    return e.code === "INVALID_ARGS" && /already another/.test(e.message);
+  });
+});
+
+test("a failed send to a settings-created conversation keeps the conversation", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, httpError(429), stubs.localStorage);
+  await service.config({ type: "create_conversation" });
+  await assert.rejects(
+    service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "New chat" } }),
+    function (e) { return e.code === "RATE_LIMITED"; }
+  );
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations.length, 1, "the user-created empty conversation survives a failed send");
+  assert.equal(conversations[0].history.length, 0);
+});
+
+test("sign out clears the default conversation too", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  await service.config({ type: "set_default", id: "main" });
+  assert.equal(stubs.localStorage.getItem("mistral.default.v1"), "main");
+  await service.config({ type: "sign_out" });
+  assert.equal(stubs.localStorage.getItem("mistral.default.v1"), null);
+  assert.equal(stubs.localStorage.getItem("mistral.conversations.v1"), null);
+});
+
+test("agent/chats lists every conversation, most recent not required", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "Work", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  var chats = await service.source({ item: "chats" });
+  assert.deepEqual(chats.instances.map(function (i) { return i.instanceId; }), ["main", "c1"]);
+  assert.deepEqual(chats.instances[1].properties.name.shortText.text, "Work");
+});
+
+// --- Phase 2: the settings page's conversation manager ---
+
+function rows(env) {
+  return env.els.conversations.children.filter(function (c) { return c.className === "convrow"; });
+}
+
+test("settings page: conversations render with the default marked", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.defaultId = "c1";
+  env.state.conversations = [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 },
+    { id: "c1", title: "Work", createdAt: 3, updatedAt: 4 }
+  ];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  assert.equal(rows(env).length, 2, "one row per conversation");
+  var row0 = rows(env)[0];
+  assert.equal(row0.children[0].checked, false);
+  assert.equal(row0.children[1].value, "Mistral");
+  assert.equal(rows(env)[1].children[0].checked, true, "the default's radio is checked");
+});
+
+test("settings page: rename sends the typed title and confirms it", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  var row = rows(env)[0];
+  row.children[1].value = "Everyday";
+  row.children[2].fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "rename" && m.id === "main" && m.title === "Everyday"; }));
+  assert.equal(env.els.status.textContent, "Renamed to \u201cEveryday\u201d.");
+});
+
+test("settings page: the default radio sends set_default", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[0].fire("change");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "set_default" && m.id === "main"; }));
+  assert.equal(env.els.status.textContent, "Default conversation: Mistral");
+});
+
+test("settings page: delete and new conversation send their messages", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[3].fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "delete_conversation" && m.id === "main"; }));
+  assert.equal(env.els.status.textContent, "Deleted \u201cMistral\u201d.");
+  env.els.newchat.fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "create_conversation"; }));
+  assert.equal(env.els.status.textContent, "New conversation created.");
+});
+
+test("settings page: an empty conversation list explains itself", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  assert.equal(rows(env).length, 0);
+  assert.equal(env.els.conversations.children.length, 1, "an explanatory hint");
+  assert.ok(/No conversations yet/.test(env.els.conversations.children[0].textContent));
 });

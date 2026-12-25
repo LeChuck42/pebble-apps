@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.3.0
+
+Phase 2: multiple conversations.
+
+- chat_id resolution, ported from grok-bot's targetBot: exact id, then exact title, then a
+  unique partial title; unknown or ambiguous names are refused with a message that says which,
+  rather than guessed at. read_mistral resolves chat_id the same way.
+- New conversations: chat_id "new", or the spoken "start a new chat ...", begins one titled by
+  its first message (cut at a word boundary, 40 chars), like chat apps do. The spoken
+  "tell the <name> chat to ..." routes by title when the host passed no chat_id (grok-bot's
+  parseTellBot pattern; "ask about the login chat bug" stays a message). The implicit first
+  conversation is still "main", titled Mistral.
+- Default conversation: pick it in settings (or via set_default); without one the most recently
+  used conversation answers. A default pointing at a deleted conversation falls back cleanly,
+  and sign-out clears it.
+- Settings manage conversations: list (most recent first), inline rename (titles are unique:
+  a taken name is refused, generated ones get numbered), default radio, delete, create.
+  Settings changes that alter the list call Pebble.refreshSources so agent/chats subscriptions
+  re-read immediately.
+- agent/chats lists every conversation; a receipt from a send that created one carries
+  refreshed: ["agent/chats"] (as before), and its semanticResult names the conversation.
+- Conversation ids and updatedAt are strictly increasing (same-millisecond creations collided
+  in id and recency during tests).
+- Tests: 54 (was 34), all green. New suites: resolution order and refusals, both spoken forms
+  (unit and end-to-end), new-conversation creation and titling, default pick/fallback/cleanup,
+  settings conversation management with validation, rollback keeping user-created empty
+  conversations, and the settings page's conversation manager (render, rename, default, delete,
+  create) against the real config.html. Live-verified against the API: multi-conversation sends,
+  partial-title routing and read, chats list, default picker, spoken forms, delete, sign out.
+
 ## 0.2.3
 
 Fixed the host's action/source/result contract: WISP's send_to_agent never reached the API.

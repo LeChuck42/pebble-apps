@@ -26,18 +26,27 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
 - The settings page's "Send test message" button runs a real round trip and shows the reply with
   timing (or the error and its code) in the status line.
 
+## Using it
+
+- No conversation named: the default conversation (picked in settings) answers, else the most
+  recently used one.
+- "start a new chat ..." (or chat_id "new") begins a conversation titled by its first message.
+- "tell the <name> chat to ..." routes by title: exact, then a unique partial. Ambiguous or
+  unknown names are refused with a message that says which.
+- Settings: rename conversations (titles are unique), pick the default, delete, create.
+
 ## Status
 
-Phase 1: real transport (chat/completions), local conversation store, send returns the answer in
-the receipt, settings page with API-key entry and a test button. Model picker,
-default-conversation selection and nicknames arrive next.
+Phase 2 done: real transport, multiple conversations (chat_id resolution, spoken forms,
+default picker), settings page with key entry, test button and a conversation manager.
+Model picker, system prompt and max_tokens arrive in Phase 3.
 
 | Area | Status |
 | --- | --- |
 | Manifest and agent contract | done (host shapes verified live) |
 | Transport (chat/completions, models) | done (verified live) |
-| Conversation store, send/read actions | done (single conversation) |
-| Settings page | API key entry + test button done; model picker, nicknames Phase 2-3 |
+| Conversation store, send/read actions | done (multi-conversation) |
+| Settings page | key entry + test button + conversation manager; model picker Phase 3 |
 | Publish | Phase 5 |
 
 ## Build and test

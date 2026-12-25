@@ -1,7 +1,7 @@
 {
   "name": "mistral",
   "author": "LeChuck42",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "private": true,
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -23,7 +23,7 @@
       }
     ],
     "plugin": {
-      "description": "Send messages to Mistral and read its answers. With no conversation named, sends to the default conversation chosen in settings. Supports conversation nicknames. Add your Mistral API key in settings.",
+      "description": "Send messages to Mistral and read its answers, in one conversation or many: name one by its title, say \"new\" to start another, pick the default in settings. Add your Mistral API key in settings.",
       "script": "src/plugin/index.js",
       "sources": [
         {
@@ -62,7 +62,7 @@
       "actions": [
         {
           "name": "send_to_agent",
-          "description": "Send the user's message to Mistral. Use when the user says \"tell Mistral ...\" or asks Mistral a question. chat_id is an instanceId from agent/chats, a nickname or a conversation name; omit it to use the default conversation. Returns Mistral's reply in the receipt's text when it completes within the action limit; use read_mistral later to hear stored replies again. Do not automatically retry an uncertain delivery. When the user names a conversation (\"tell the work chat to ...\"), put that name in chat_id and only the request in message.",
+          "description": "Send the user's message to Mistral. Use when the user says \"tell Mistral ...\" or asks Mistral a question. chat_id is an instanceId from agent/chats, a conversation title, or a unique part of a title; \"new\" (or a message starting \"start a new chat ...\") begins a new conversation; omit it to use the default conversation chosen in settings. Returns Mistral's reply in the receipt's text when it completes within the action limit; use read_mistral later to hear stored replies again. Do not automatically retry an uncertain delivery. When the user names a conversation (\"tell the work chat to ...\"), put that name in chat_id and only the request in message.",
           "parameters": {
             "type": "object",
             "properties": {
@@ -77,7 +77,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The conversation's instanceId from agent/chats, its nickname, or its title. Omit to use the default conversation."
+                "description": "The conversation's instanceId from agent/chats, its title, or a unique part of its title; \"new\" starts a new conversation. Omit to use the default conversation."
               }
             },
             "required": [
@@ -94,7 +94,7 @@
         },
         {
           "name": "read_mistral",
-          "description": "Read the latest replies from Mistral, oldest first. chat_id is an instanceId from agent/chats, a nickname, or a conversation title; omit it to use the default conversation chosen in settings.",
+          "description": "Read the latest replies from Mistral, oldest first. chat_id is an instanceId from agent/chats, a conversation title, or a unique part of a title; omit it to use the default conversation chosen in settings.",
           "parameters": {
             "type": "object",
             "properties": {
@@ -109,7 +109,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The conversation's instanceId from agent/chats, its nickname, or its title. Omit to use the default conversation."
+                "description": "The conversation's instanceId from agent/chats, its title, or a unique part of its title. Omit to use the default conversation."
               }
             },
             "additionalProperties": false

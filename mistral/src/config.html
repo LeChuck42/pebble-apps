@@ -14,6 +14,10 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 .quiet { border:0; color:var(--accent); background:transparent; padding:6px 0; min-height:0; }
 #status { font-size:14px; color:var(--muted); margin:12px 0; word-wrap:break-word; }
 .card { padding:14px; border:1px solid var(--line); border-radius:16px; margin:16px 0; }
+.convrow { display:flex; gap:8px; align-items:center; margin:8px 0; }
+.convrow input[type="radio"] { width:auto; min-height:0; margin:0; }
+.convrow .convtitle { flex:1; min-height:38px; margin-top:0; }
+.convrow button { min-height:38px; padding:8px 10px; }
 [hidden] { display:none!important; }
 @media(prefers-color-scheme:dark) { :root { --bg:#111113; --ink:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --accent:#f4f4f5; --on-accent:#111113; } }
 </style>
@@ -32,7 +36,12 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 
 <section id="signedIn" hidden>
   <div class="card">
-    <div class="hint">Model: <span id="model"></span>. Conversation nicknames and the model picker arrive in a later version.</div>
+    <div class="hint">Model: <span id="model"></span>. The model picker arrives in a later version.</div>
+    <div class="hint" style="margin-top:12px">Conversations. The marked one answers when you don't name a conversation.</div>
+    <div id="conversations"></div>
+    <button id="newchat" class="quiet">+ New conversation</button>
+  </div>
+  <div class="card">
     <button id="test" class="quiet">Send test message (checks the whole round trip)</button>
     <button id="signout" class="quiet">Sign out (removes the key and conversations)</button>
   </div>
@@ -72,13 +81,68 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
   function render(state) {
     $("signedOut").hidden = !!state.configured;
     $("signedIn").hidden = !state.configured;
-    if (state.configured) $("model").textContent = state.model || "";
+    if (state.configured) {
+      $("model").textContent = state.model || "";
+      renderConversations(state);
+    }
+  }
+  function renderConversations(state) {
+    const box = $("conversations");
+    while (box.firstChild) box.removeChild(box.firstChild);
+    const list = state.conversations || [];
+    list.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "convrow";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "default";
+      radio.checked = c.id === state.defaultId;
+      radio.title = "Default conversation";
+      radio.addEventListener("change", () => run(async () => {
+        await send({ type: "set_default", id: c.id });
+        return "Default conversation: " + c.title;
+      }));
+      const input = document.createElement("input");
+      input.className = "convtitle";
+      input.value = c.title;
+      input.setAttribute("aria-label", "Name of " + c.title);
+      const renameBtn = document.createElement("button");
+      renameBtn.textContent = "Rename";
+      renameBtn.addEventListener("click", () => run(async () => {
+        const title = input.value.trim();
+        if (!title) return "A conversation needs a name.";
+        if (title === c.title) return "Name unchanged.";
+        await send({ type: "rename", id: c.id, title: title });
+        return "Renamed to \u201c" + title + "\u201d.";
+      }));
+      const deleteBtn = document.createElement("button");
+      deleteBtn.textContent = "Delete";
+      deleteBtn.addEventListener("click", () => run(async () => {
+        await send({ type: "delete_conversation", id: c.id });
+        return "Deleted \u201c" + c.title + "\u201d.";
+      }));
+      row.appendChild(radio);
+      row.appendChild(input);
+      row.appendChild(renameBtn);
+      row.appendChild(deleteBtn);
+      box.appendChild(row);
+    });
+    if (!list.length) {
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = "No conversations yet. Ask Mistral something on your watch, or create one below.";
+      box.appendChild(hint);
+    }
   }
   $("save").addEventListener("click", () => run(async () => {
     say("Checking the key with Mistral…");
     await send({ type: "save_key", key: $("key").value });
     $("key").value = "";
     return "API key saved.";
+  }));
+  $("newchat").addEventListener("click", () => run(async () => {
+    await send({ type: "create_conversation" });
+    return "New conversation created.";
   }));
   $("test").addEventListener("click", () => run(async () => {
     say("Sending a test message to Mistral…");
