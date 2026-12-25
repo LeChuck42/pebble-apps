@@ -76,7 +76,15 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
   $("signout").addEventListener("click", () => run(async () => {
     await send({ type: "sign_out" });
   }));
-  render(await send({ type: "status" }));
+  // No top-level await: this is a classic script, not a module, so a top-level await would be a
+  // SyntaxError that kills the whole block (and every listener with it).
+  (async function () {
+    try {
+      render(await send({ type: "status" }));
+    } catch (e) {
+      say("Could not reach the plugin. Close and reopen these settings.");
+    }
+  })();
 </script>
 </body>
 </html>

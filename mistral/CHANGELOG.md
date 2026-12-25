@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+Fixed the settings page: its script ended with a top-level await, which is a syntax error in a
+classic script block, so the whole script (and every button listener) never ran. The initial
+status load now runs in an async IIFE with an error message if the plugin is unreachable.
+A unit test parses the settings page's script so this cannot ship again.
+
 ## 0.2.0
 
 Phase 1: the plugin talks to Mistral for real.

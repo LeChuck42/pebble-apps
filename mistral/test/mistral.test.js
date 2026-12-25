@@ -281,3 +281,12 @@ test("reasoning-model content arrays parse to their text parts", async function 
   var receipt = await service.action({ action: "send_to_agent", message: "hi" });
   assert.equal(receipt.reply, "Visible answer.");
 });
+
+test("settings page script parses as a classic script (no top-level await)", function () {
+  var fs = require("fs");
+  var html = fs.readFileSync(__dirname + "/../src/config.html", "utf8");
+  var match = html.match(/<script>([\s\S]*)<\/script>/);
+  assert.ok(match, "config.html must contain a script block");
+  // new Function parses a function body: top-level await, stray brackets or bad syntax all throw.
+  new Function(match[1]);
+});
