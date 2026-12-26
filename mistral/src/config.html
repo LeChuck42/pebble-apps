@@ -8,7 +8,7 @@
 * { box-sizing:border-box; } body { max-width:520px; margin:auto; padding:20px 16px; background:var(--bg); color:var(--ink); }
 h1 { font-size:24px; margin:0 0 6px; } p { margin:6px 0 16px; line-height:1.45; }
 .hint { color:var(--muted); font-size:13px; line-height:1.45; }
-button,input { font:inherit; } input { width:100%; min-height:44px; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); }
+button,input,select,textarea { font:inherit; } input,select,textarea { width:100%; min-height:44px; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); }
 button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); } button:disabled { opacity:.5; cursor:default; }
 .primary { width:100%; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:650; margin-top:12px; }
 .quiet { border:0; color:var(--accent); background:transparent; padding:6px 0; min-height:0; }
@@ -36,8 +36,16 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 
 <section id="signedIn" hidden>
   <div class="card">
-    <div class="hint">Model: <span id="model"></span>. The model picker arrives in a later version.</div>
-    <div class="hint" style="margin-top:12px">Conversations. The marked one answers when you don't name a conversation.</div>
+    <div class="hint">Model. Checked live against your key; the chosen model answers everywhere.</div>
+    <select id="model" aria-label="Model"></select>
+    <div class="hint" style="margin-top:12px">System prompt. How Mistral should answer. Empty restores the built-in short-answer prompt.</div>
+    <textarea id="prompt" rows="3" placeholder="e.g. Answer as a pirate"></textarea>
+    <div class="hint" style="margin-top:12px">Answer length in tokens (50&ndash;1000). Longer answers cost more and take longer.</div>
+    <input id="tokens" type="number" min="50" max="1000" step="10" inputmode="numeric" aria-label="Answer length in tokens">
+    <button id="apply" class="primary">Save model settings</button>
+  </div>
+  <div class="card">
+    <div class="hint">Conversations. The marked one answers when you don't name a conversation.</div>
     <div id="conversations"></div>
     <button id="newchat" class="quiet">+ New conversation</button>
   </div>
@@ -52,6 +60,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 <script>
   const $ = (id) => document.getElementById(id);
   let busy = false;
+  let lastState = null;
   const say = (text) => { $("status").textContent = text; };
   async function send(message) {
     const result = await Pebble.sendMessage("plugin", message);
@@ -79,12 +88,26 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     }
   }
   function render(state) {
+    lastState = state;
     $("signedOut").hidden = !!state.configured;
     $("signedIn").hidden = !state.configured;
     if (state.configured) {
-      $("model").textContent = state.model || "";
+      $("model").value = state.model || "";
+      $("prompt").value = state.systemPrompt || "";
+      $("tokens").value = state.maxTokens === undefined || state.maxTokens === null ? "" : String(state.maxTokens);
       renderConversations(state);
     }
+  }
+  function renderModels(list) {
+    const select = $("model");
+    while (select.firstChild) select.removeChild(select.firstChild);
+    (list || []).forEach((id) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = id;
+      select.appendChild(option);
+    });
+    if (lastState && lastState.model) select.value = lastState.model;
   }
   function renderConversations(state) {
     const box = $("conversations");
@@ -144,6 +167,17 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     await send({ type: "create_conversation" });
     return "New conversation created.";
   }));
+  $("apply").addEventListener("click", () => run(async () => {
+    await send({ type: "set_system_prompt", systemPrompt: $("prompt").value });
+    await send({ type: "set_max_tokens", maxTokens: parseInt($("tokens").value, 10) });
+    const model = $("model").value;
+    // The model is validated live against /v1/models; skip that round trip when unchanged.
+    if (model && (!lastState || model !== lastState.model)) {
+      await send({ type: "set_model", model: model });
+      return "Model settings saved. Model: " + model + ".";
+    }
+    return "Model settings saved.";
+  }));
   $("test").addEventListener("click", () => run(async () => {
     say("Sending a test message to Mistral…");
     const result = await send({ type: "test" });
@@ -160,6 +194,14 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
       render(await send({ type: "status" }));
     } catch (e) {
       say("Could not reach the plugin. Close and reopen these settings.");
+      return;
+    }
+    // The picker's options come from the plugin, which reads /v1/models with the stored key.
+    if (!lastState || !lastState.configured) return;
+    try {
+      renderModels((await send({ type: "models" })).models);
+    } catch (e) {
+      /* the select keeps the current model; saving still works */
     }
   })();
 </script>

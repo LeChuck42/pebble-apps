@@ -7,6 +7,10 @@
 // fresh conversation; without a chat_id the default conversation from settings, else the most
 // recently used one, answers. Settings manage conversations: rename, default, delete, create.
 //
+// Phase 3: model, system prompt and max_tokens are settings too, in one plain-storage record;
+// the model is validated live against /v1/models before it is saved, and every send and the
+// settings test message use all three.
+//
 // Host contract (per the plugin guide and grok-bot/claude):
 // - actions are invoked with { action, args }; the receipt's "text" is what the watch shows.
 // - source handlers answer { validUntilMs, instances: [{ instanceId, properties: {<shape>: ...}}] }.
@@ -37,6 +41,12 @@ var PREFIX_NAME_CAP = 16;
 var DEFAULT_MODEL = "mistral-5-flash";
 var DEFAULT_MAX_TOKENS = 500;
 var DEFAULT_SYSTEM_PROMPT = "You are a voice assistant on a smartwatch. Answer in at most 3 short sentences, plain text only, no markdown, no lists, no emoji.";
+// Phase 3 settings, one plain-storage record: none of it is secret, and corrupt or missing
+// storage degrades to these defaults rather than failing a request.
+var SETTINGS_KEY = "mistral.settings.v1";
+var MAX_SYSTEM_PROMPT = 500;
+var MIN_MAX_TOKENS = 50;
+var MAX_MAX_TOKENS = 1000;
 // The settings page's test message: one word, so the round trip is quick and the outcome obvious.
 var TEST_MESSAGE = "Reply with the single word: ready.";
 // Whole-request budgets, under the host's 20s limit per plugin request. Measured completion
@@ -288,6 +298,43 @@ function resolveSpokenName(conversations, name) {
   return null;
 }
 
+// --- model settings store (Phase 3) ---
+
+// Model, system prompt and max_tokens, one record. Like the conversation store, corrupt
+// storage degrades to the defaults; a stored out-of-range max_tokens is clamped on load.
+function loadSettings(store) {
+  var out = { model: DEFAULT_MODEL, systemPrompt: DEFAULT_SYSTEM_PROMPT, maxTokens: DEFAULT_MAX_TOKENS };
+  try {
+    var raw = store.getItem(SETTINGS_KEY);
+    if (!raw) return out;
+    var parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      if (typeof parsed.model === "string" && parsed.model.trim()) out.model = parsed.model.trim();
+      if (typeof parsed.systemPrompt === "string" && parsed.systemPrompt.trim()) out.systemPrompt = parsed.systemPrompt;
+      if (typeof parsed.maxTokens === "number" && isFinite(parsed.maxTokens)) {
+        var n = Math.round(parsed.maxTokens);
+        if (n < MIN_MAX_TOKENS) n = MIN_MAX_TOKENS;
+        if (n > MAX_MAX_TOKENS) n = MAX_MAX_TOKENS;
+        out.maxTokens = n;
+      }
+    }
+  } catch (e) {}
+  return out;
+}
+
+function saveSettings(store, settings) {
+  try { store.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (e) {}
+}
+
+// /v1/models lists everything the key can touch; only chat-capable ids belong in a picker.
+// Embeddings, moderation, OCR, the Voxtral audio family (speech and TTS ids carry no "tts")
+// and fill-in-the-middle code models are not chat models.
+function chatModels(ids) {
+  return ids.filter(function (id) {
+    return !/(embed|moderation|ocr|tts|asr|transcri|fim|voxtral)/i.test(id);
+  });
+}
+
 // --- transport ---
 
 // Logs carry paths, statuses, byte counts and timings only: never the key, never message text.
@@ -438,11 +485,12 @@ function createService(secureCache, fetch, localStorage) {
         }
       }
       appendMessage(conversation, "user", message);
-      var messages = requestMessages(conversation, DEFAULT_SYSTEM_PROMPT);
+      var settings = loadSettings(localStorage);
+      var messages = requestMessages(conversation, settings.systemPrompt);
       return completeChat(fetch, key, {
-        model: DEFAULT_MODEL,
+        model: settings.model,
         messages: messages,
-        max_tokens: DEFAULT_MAX_TOKENS
+        max_tokens: settings.maxTokens
       }).then(function (reply) {
         appendMessage(conversation, "assistant", reply);
         saveConversations(localStorage, conversations);
@@ -567,9 +615,12 @@ function createService(secureCache, fetch, localStorage) {
     var conversations = key ? loadConversations(localStorage) : [];
     var defaultId = loadDefaultId(localStorage);
     if (defaultId && !findConversation(conversations, defaultId)) defaultId = null;
+    var settings = loadSettings(localStorage);
     return {
       configured: !!key,
-      model: DEFAULT_MODEL,
+      model: settings.model,
+      systemPrompt: settings.systemPrompt,
+      maxTokens: settings.maxTokens,
       defaultId: defaultId,
       conversations: conversations.map(function (c) {
         return { id: c.id, title: c.title, createdAt: c.createdAt, updatedAt: c.updatedAt };
@@ -624,17 +675,73 @@ function createService(secureCache, fetch, localStorage) {
       // The settings page's on-watch request/response log: one real round trip whose outcome
       // (reply or error, with timing) is shown right in the page.
       return requireKey().then(function (key) {
+        var settings = loadSettings(localStorage);
         var started = Date.now();
         return completeChat(fetch, key, {
-          model: DEFAULT_MODEL,
+          model: settings.model,
           messages: [
-            { role: "system", content: DEFAULT_SYSTEM_PROMPT },
+            { role: "system", content: settings.systemPrompt },
             { role: "user", content: TEST_MESSAGE }
           ],
-          max_tokens: DEFAULT_MAX_TOKENS
+          max_tokens: settings.maxTokens
         }).then(function (reply) {
-          return { ok: true, reply: reply, ms: Date.now() - started, model: DEFAULT_MODEL };
+          return { ok: true, reply: reply, ms: Date.now() - started, model: settings.model };
         });
+      });
+    }
+    // Phase 3 settings: the model picker (validated live against /v1/models, like the key
+    // itself), the system prompt and max_tokens. An invalid value never enters storage.
+    if (type === "models") {
+      return requireKey().then(function (key) {
+        return listModels(fetch, key).then(function (models) {
+          return { ok: true, models: chatModels(models) };
+        });
+      });
+    }
+    if (type === "set_model") {
+      return requireKey().then(function (key) {
+        var model = message.model;
+        if (typeof model !== "string" || !model.trim()) throw new PluginError("INVALID_ARGS", "Pick a model.");
+        model = model.trim();
+        return listModels(fetch, key).then(function (models) {
+          // Only chat-capable ids are storable: a TTS or embeddings model would exist for the
+          // key but break every later chat completion.
+          var pickable = chatModels(models);
+          if (pickable.indexOf(model) < 0) {
+            throw new PluginError("INVALID_ARGS", "\u201c" + model + "\u201d is not an available chat model. Pick one from the list.");
+          }
+          var settings = loadSettings(localStorage);
+          settings.model = model;
+          saveSettings(localStorage, settings);
+          return statusPayload(key);
+        });
+      });
+    }
+    if (type === "set_system_prompt") {
+      return requireKey().then(function (key) {
+        var prompt = message.systemPrompt === undefined || message.systemPrompt === null ? "" : String(message.systemPrompt);
+        prompt = prompt.trim();
+        if (prompt.length > MAX_SYSTEM_PROMPT) {
+          throw new PluginError("INVALID_ARGS", "Use a system prompt of at most " + MAX_SYSTEM_PROMPT + " characters.");
+        }
+        var settings = loadSettings(localStorage);
+        // Empty restores the built-in short-answer prompt: on a watch, an unconstrained
+        // model produces long markdown replies the screen cannot show.
+        settings.systemPrompt = prompt || DEFAULT_SYSTEM_PROMPT;
+        saveSettings(localStorage, settings);
+        return statusPayload(key);
+      });
+    }
+    if (type === "set_max_tokens") {
+      return requireKey().then(function (key) {
+        var n = message.maxTokens;
+        if (typeof n !== "number" || !isFinite(n) || Math.round(n) !== n || n < MIN_MAX_TOKENS || n > MAX_MAX_TOKENS) {
+          throw new PluginError("INVALID_ARGS", "Enter a whole number between " + MIN_MAX_TOKENS + " and " + MAX_MAX_TOKENS + ".");
+        }
+        var settings = loadSettings(localStorage);
+        settings.maxTokens = n;
+        saveSettings(localStorage, settings);
+        return statusPayload(key);
       });
     }
     // Conversation management from settings: create, rename, pick the default, delete.
@@ -718,6 +825,8 @@ if (typeof module !== "undefined") {
     requestMessages: requestMessages,
     completeChat: completeChat,
     listModels: listModels,
+    loadSettings: loadSettings,
+    chatModels: chatModels,
     resolveConversation: resolveConversation,
     defaultConversation: defaultConversation,
     parseStartNew: parseStartNew,

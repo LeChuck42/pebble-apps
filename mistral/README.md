@@ -37,20 +37,21 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
   unknown names are refused with a message that says which. Without the word "chat",
   "tell <name>, ..." (or "ask <name>: ...") routes only when <name> matches exactly one
   conversation; otherwise the sentence is a plain message, and several matches are refused.
-- Settings: rename conversations (titles are unique), pick the default, delete, create.
+- Settings: rename conversations (titles are unique), pick the default, delete, create; pick
+  the model (validated live against your key), set the system prompt and the answer length.
 
 ## Status
 
-Phase 2 done: real transport, multiple conversations (chat_id resolution, spoken forms,
-default picker), settings page with key entry, test button and a conversation manager.
-Model picker, system prompt and max_tokens arrive in Phase 3.
+Phase 3 done: real transport, multiple conversations (chat_id resolution, spoken forms,
+default picker), and settings for the model (validated live), the system prompt and the
+answer length.
 
 | Area | Status |
 | --- | --- |
 | Manifest and agent contract | done (host shapes verified live) |
 | Transport (chat/completions, models) | done (verified live) |
 | Conversation store, send/read actions | done (multi-conversation) |
-| Settings page | key entry + test button + conversation manager; model picker Phase 3 |
+| Settings page | done (key entry, test button, conversation manager, model picker, system prompt, max_tokens) |
 | Publish | Phase 5 |
 
 ## Build and test

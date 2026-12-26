@@ -498,10 +498,13 @@ function makePageEnv() {
     };
   }
   var els = {};
-  ["signedOut", "signedIn", "key", "save", "test", "signout", "newchat", "conversations", "status", "model"].forEach(function (id) { els[id] = makeEl(id); });
-  var interactive = [els.save, els.test, els.signout, els.newchat, els.key];
+  ["signedOut", "signedIn", "key", "save", "test", "signout", "newchat", "conversations", "status", "model", "prompt", "tokens", "apply"].forEach(function (id) { els[id] = makeEl(id); });
+  var interactive = [els.save, els.test, els.signout, els.newchat, els.key, els.apply, els.tokens];
   var sent = [];
-  var state = { configured: false, defaultId: null, conversations: [] };
+  var state = { configured: false, defaultId: null, conversations: [], model: "mistral-5-flash", systemPrompt: "", maxTokens: 500 };
+  function statusEcho() {
+    return Promise.resolve({ configured: state.configured, model: state.model, systemPrompt: state.systemPrompt, maxTokens: state.maxTokens, defaultId: state.defaultId, conversations: state.conversations });
+  }
   var fakeDocument = {
     getElementById: function (id) { return els[id]; },
     querySelectorAll: function (sel) { return sel === "button,input" ? interactive : []; },
@@ -510,13 +513,17 @@ function makePageEnv() {
   var fakePebble = {
     sendMessage: function (ns, message) {
       sent.push(message);
-      if (message.type === "status") return Promise.resolve({ configured: state.configured, model: "mistral-5-flash", defaultId: state.defaultId, conversations: state.conversations });
+      if (message.type === "status") return statusEcho();
       if (message.type === "save_key") { state.configured = true; return Promise.resolve({ configured: true }); }
       if (message.type === "sign_out") { state.configured = false; state.defaultId = null; state.conversations = []; return Promise.resolve({ configured: false }); }
       if (message.type === "test") return Promise.resolve({ ok: true, reply: "ready", ms: 42 });
+      if (message.type === "models") return Promise.resolve({ ok: true, models: ["mistral-5-flash", "mistral-5-large"] });
+      if (message.type === "set_model") { state.model = message.model; return statusEcho(); }
+      if (message.type === "set_system_prompt") { state.systemPrompt = message.systemPrompt; return statusEcho(); }
+      if (message.type === "set_max_tokens") { state.maxTokens = message.maxTokens; return statusEcho(); }
       if (["create_conversation", "rename", "set_default", "delete_conversation"].indexOf(message.type) >= 0) {
         // Mutations echo back a status payload, like the plugin does.
-        return Promise.resolve({ configured: state.configured, model: "mistral-5-flash", defaultId: state.defaultId, conversations: state.conversations });
+        return statusEcho();
       }
       return Promise.reject(new Error("unexpected message " + JSON.stringify(message)));
     }
@@ -596,6 +603,46 @@ test("settings page: save errors surface in the status line, nothing is silent",
   assert.equal(env.els.save.disabled, false, "buttons re-enabled after failure");
 });
 
+
+// --- Phase 3: the settings page's model controls ---
+
+test("settings page: the model select is populated from the plugin's model list", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  assert.ok(env.els.model.children.length >= 2, "options came from the models message");
+  assert.equal(env.els.model.children[0].value, "mistral-5-flash");
+  assert.equal(env.els.model.value, "mistral-5-flash", "the current model stays selected");
+});
+
+test("settings page: model settings save all three values and give feedback", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  env.els.model.value = "mistral-5-large";
+  env.els.prompt.value = "Answer as a pirate.";
+  env.els.tokens.value = "250";
+  env.els.apply.fire("click");
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "set_system_prompt" && m.systemPrompt === "Answer as a pirate."; }));
+  assert.ok(env.sent.some(function (m) { return m.type === "set_max_tokens" && m.maxTokens === 250; }));
+  assert.ok(env.sent.some(function (m) { return m.type === "set_model" && m.model === "mistral-5-large"; }));
+  assert.equal(env.els.status.textContent, "Model settings saved. Model: mistral-5-large.");
+});
+
+test("settings page: saving with an unchanged model skips the live model check", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  env.els.prompt.value = "Be brief.";
+  env.els.apply.fire("click");
+  await tick();
+  assert.ok(!env.sent.some(function (m) { return m.type === "set_model"; }), "set_model was not sent");
+  assert.equal(env.els.status.textContent, "Model settings saved.");
+});
 
 // --- Phase 2: chat_id resolution and spoken forms ---
 
@@ -878,6 +925,110 @@ test("\"ask about the login chat bug\" still never routes", async function () {
   var conversations = plugin.loadConversations(stubs.localStorage);
   var main = conversations.filter(function (c) { return c.id === "main"; })[0];
   assert.equal(main.history[0].content, "ask about the login chat bug");
+});
+
+// --- Phase 3: model, system prompt, max_tokens ---
+
+test("chatModels keeps chat-capable ids and filters the rest out of the picker", function () {
+  assert.deepEqual(
+    plugin.chatModels(["mistral-5-flash", "mistral-embed-latest", "voxtral-mini-tts-latest", "voxtral-mini-2602", "mistral-code-fim-latest", "mistral-5-large", "mistral-moderation-latest", "mistral-ocr-latest"]),
+    ["mistral-5-flash", "mistral-5-large"]
+  );
+});
+
+test("loadSettings degrades corrupt storage to the defaults and clamps stale values", function () {
+  var stubs = makeStubs();
+  assert.equal(plugin.loadSettings(stubs.localStorage).model, plugin.DEFAULT_MODEL, "no record yet");
+  stubs.localStorage.setItem("mistral.settings.v1", "{not json");
+  assert.equal(plugin.loadSettings(stubs.localStorage).model, plugin.DEFAULT_MODEL, "corrupt json degrades");
+  stubs.localStorage.setItem("mistral.settings.v1", JSON.stringify({ model: 42, systemPrompt: null, maxTokens: "lots" }));
+  var broken = plugin.loadSettings(stubs.localStorage);
+  assert.equal(broken.model, plugin.DEFAULT_MODEL, "non-string model falls back");
+  assert.ok(broken.systemPrompt.indexOf("smartwatch") >= 0, "null system prompt falls back to the default");
+  assert.equal(broken.maxTokens, 500, "non-number maxTokens falls back");
+  stubs.localStorage.setItem("mistral.settings.v1", JSON.stringify({ maxTokens: 5000 }));
+  assert.equal(plugin.loadSettings(stubs.localStorage).maxTokens, 1000, "out-of-range stored value is clamped on load");
+});
+
+test("a send uses the chosen model, system prompt and max_tokens", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var bodies = [];
+  var fetch = function (url, options) {
+    if (url.indexOf("/v1/models") >= 0) {
+      return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ data: [{ id: "mistral-5-flash" }, { id: "mistral-5-large" }] })); } });
+    }
+    bodies.push(JSON.parse(options.body));
+    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify({ choices: [{ message: { content: "ok" } }] })); } });
+  };
+  var service = plugin.createService(stubs.secureCache, fetch, stubs.localStorage);
+  await service.config({ type: "set_model", model: "mistral-5-large" });
+  await service.config({ type: "set_system_prompt", systemPrompt: "Answer as a pirate." });
+  await service.config({ type: "set_max_tokens", maxTokens: 250 });
+  var status = await service.config({ type: "status" });
+  assert.equal(status.model, "mistral-5-large");
+  assert.equal(status.systemPrompt, "Answer as a pirate.");
+  assert.equal(status.maxTokens, 250);
+  await service.action({ action: "send_to_agent", args: { message: "hi" } });
+  var chat = bodies[bodies.length - 1];
+  assert.equal(chat.model, "mistral-5-large");
+  assert.equal(chat.max_tokens, 250);
+  assert.equal(chat.messages[0].role, "system");
+  assert.equal(chat.messages[0].content, "Answer as a pirate.");
+});
+
+test("set_model refuses a model the key cannot use, and keeps the previous one", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var fetch = function (url) {
+    var models = url.indexOf("/v1/models") >= 0
+      ? { data: [{ id: "mistral-5-flash" }, { id: "mistral-5-large" }] }
+      : { choices: [{ message: { content: "ok" } }] };
+    return Promise.resolve({ ok: true, status: 200, text: function () { return Promise.resolve(JSON.stringify(models)); } });
+  };
+  var service = plugin.createService(stubs.secureCache, fetch, stubs.localStorage);
+  await service.config({ type: "set_model", model: "mistral-5-large" });
+  await assert.rejects(
+    service.config({ type: "set_model", model: "gpt-4" }),
+    function (e) { return e.code === "INVALID_ARGS" && /not an available chat model/.test(e.message); }
+  );
+  // A non-chat model that does exist for the key (TTS) is refused too: it would break sends.
+  await assert.rejects(
+    service.config({ type: "set_model", model: "mistral-embed-latest" }),
+    function (e) { return e.code === "INVALID_ARGS"; }
+  );
+  var status = await service.config({ type: "status" });
+  assert.equal(status.model, "mistral-5-large", "the refusal did not change the stored model");
+});
+
+test("set_system_prompt: empty restores the default, long is refused", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  await service.config({ type: "set_system_prompt", systemPrompt: "Be brief." });
+  var status = await service.config({ type: "status" });
+  assert.equal(status.systemPrompt, "Be brief.");
+  var restored = await service.config({ type: "set_system_prompt", systemPrompt: "   " });
+  assert.ok(restored.systemPrompt.indexOf("smartwatch") >= 0, "empty restores the built-in prompt");
+  await assert.rejects(
+    service.config({ type: "set_system_prompt", systemPrompt: "x".repeat(501) }),
+    function (e) { return e.code === "INVALID_ARGS" && /at most 500 characters/.test(e.message); }
+  );
+});
+
+test("set_max_tokens refuses non-integers and out-of-range values", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  var bad = ["500", 49, 1001, 100.5, NaN];
+  for (var i = 0; i < bad.length; i++) {
+    await assert.rejects(
+      service.config({ type: "set_max_tokens", maxTokens: bad[i] }),
+      function (e) { return e.code === "INVALID_ARGS" && /whole number between 50 and 1000/.test(e.message); }
+    );
+  }
+  var status = await service.config({ type: "set_max_tokens", maxTokens: 100 });
+  assert.equal(status.maxTokens, 100);
 });
 
 // --- Phase 2: settings conversation management ---

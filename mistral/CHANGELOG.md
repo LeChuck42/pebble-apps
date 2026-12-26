@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+Phase 3: the model, system prompt and answer length are settings.
+
+- Model picker: settings lists the key's chat-capable models, read live from /v1/models and
+  filtered (embeddings, moderation, OCR, the Voxtral audio family and fill-in-the-middle code
+  models are not chat models; verified live, 38 of 71 ids). The chosen model answers
+  everywhere. set_model validates it live before storing and refuses ids the key cannot use
+  or that are not chat models, so a broken model never enters storage.
+- System prompt setting (at most 500 characters). Empty restores the built-in short-answer
+  prompt: an unconstrained model answers in long markdown the watch cannot show.
+- max_tokens setting, whole numbers 50-1000 (default 500). Longer answers cost more and can
+  outlast the host's action limit.
+- All three live in one plain-storage record; corrupt storage degrades to the defaults, and a
+  stale out-of-range max_tokens is clamped on load. Every send and the settings test message
+  use the stored values; the test button reports which model answered.
+- Settings page: model select, prompt textarea, length input, one Save button. The model is
+  re-validated against /v1/models only when it changed.
+- Tests: 72 (was 63), all green. Live-verified against the API: the chat-model filter, model
+  listing, switching to a non-default model, a round trip on the chosen model (180 ms), and
+  the refusal of a non-chat model id.
+
 ## 0.3.2
 
 Fixed spoken routing without the word "chat".
