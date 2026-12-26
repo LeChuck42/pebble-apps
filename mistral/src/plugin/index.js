@@ -11,6 +11,8 @@
 // the model is validated live against /v1/models before it is saved, and every send and the
 // settings test message use all three.
 //
+// 0.4.1: settings can also show a conversation's transcript (get_transcript), read-only.
+//
 // Host contract (per the plugin guide and grok-bot/claude):
 // - actions are invoked with { action, args }; the receipt's "text" is what the watch shows.
 // - source handlers answer { validUntilMs, instances: [{ instanceId, properties: {<shape>: ...}}] }.
@@ -742,6 +744,23 @@ function createService(secureCache, fetch, localStorage) {
         settings.maxTokens = n;
         saveSettings(localStorage, settings);
         return statusPayload(key);
+      });
+    }
+    // 0.4.1 transcript viewer: a read-only copy of the stored history, the only place a
+    // conversation can be re-read off the watch. Purely local: no network, no storage write.
+    if (type === "get_transcript") {
+      return requireKey().then(function () {
+        var conversations = loadConversations(localStorage);
+        var target = findConversation(conversations, message.id);
+        if (!target) throw new PluginError("INVALID_ARGS", "That conversation no longer exists. Reopen these settings.");
+        return {
+          ok: true,
+          title: target.title,
+          updatedAt: target.updatedAt,
+          messages: target.history.map(function (m) {
+            return { role: m.role, content: m.content };
+          })
+        };
       });
     }
     // Conversation management from settings: create, rename, pick the default, delete.

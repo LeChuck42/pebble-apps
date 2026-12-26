@@ -521,6 +521,11 @@ function makePageEnv() {
       if (message.type === "set_model") { state.model = message.model; return statusEcho(); }
       if (message.type === "set_system_prompt") { state.systemPrompt = message.systemPrompt; return statusEcho(); }
       if (message.type === "set_max_tokens") { state.maxTokens = message.maxTokens; return statusEcho(); }
+      if (message.type === "get_transcript") {
+        var conv = (state.conversations || []).filter(function (c) { return c.id === message.id; })[0];
+        if (!conv) return Promise.resolve({ error: "That conversation no longer exists. Reopen these settings.", code: "INVALID_ARGS" });
+        return Promise.resolve({ ok: true, title: conv.title, updatedAt: conv.updatedAt || 0, messages: (conv.messages || []).slice() });
+      }
       if (["create_conversation", "rename", "set_default", "delete_conversation"].indexOf(message.type) >= 0) {
         // Mutations echo back a status payload, like the plugin does.
         return statusEcho();
@@ -1145,7 +1150,7 @@ test("settings page: rename sends the typed title and confirms it", async functi
   await tick();
   var row = rows(env)[0];
   row.children[1].value = "Everyday";
-  row.children[2].fire("click");
+  row.children[3].fire("click"); // View sits before Rename
   await tick();
   assert.ok(env.sent.some(function (m) { return m.type === "rename" && m.id === "main" && m.title === "Everyday"; }));
   assert.equal(env.els.status.textContent, "Renamed to \u201cEveryday\u201d.");
@@ -1169,7 +1174,7 @@ test("settings page: delete and new conversation send their messages", async fun
   env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
   loadPage(env.fakeDocument, env.fakePebble);
   await tick();
-  rows(env)[0].children[3].fire("click");
+  rows(env)[0].children[4].fire("click"); // View and Rename sit before Delete
   await tick();
   assert.ok(env.sent.some(function (m) { return m.type === "delete_conversation" && m.id === "main"; }));
   assert.equal(env.els.status.textContent, "Deleted \u201cMistral\u201d.");
@@ -1188,4 +1193,165 @@ test("settings page: an empty conversation list explains itself", async function
   assert.equal(rows(env).length, 0);
   assert.equal(env.els.conversations.children.length, 1, "an explanatory hint");
   assert.ok(/No conversations yet/.test(env.els.conversations.children[0].textContent));
+});
+
+
+// --- 0.4.1: the transcript viewer ---
+
+test("get_transcript returns the stored history, oldest first, without rewriting storage", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var stored = [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, history: [
+      { role: "user", content: "hello" },
+      { role: "assistant", content: "hi there" }
+    ] }
+  ];
+  stubs.localStorage.setItem("mistral.conversations.v1", JSON.stringify(stored));
+  var t = await service.config({ type: "get_transcript", id: "main" });
+  assert.equal(t.ok, true);
+  assert.equal(t.title, "Mistral");
+  assert.deepEqual(t.messages, [
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "hi there" }
+  ]);
+  assert.equal(stubs.localStorage.getItem("mistral.conversations.v1"), JSON.stringify(stored), "storage untouched");
+});
+
+test("get_transcript refuses unconfigured reads and unknown ids", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, stubs.fetch, stubs.localStorage);
+  await assert.rejects(service.config({ type: "get_transcript", id: "main" }), function (e) {
+    return e.code === "NOT_CONFIGURED";
+  });
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  await assert.rejects(service.config({ type: "get_transcript", id: "ghost" }), function (e) {
+    return e.code === "INVALID_ARGS";
+  });
+});
+
+test("get_transcript reflects a real send round trip", async function () {
+  var stubs = makeStubs();
+  var service = plugin.createService(stubs.secureCache, okChat("second"), stubs.localStorage);
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  await service.action({ action: "send_to_agent", args: { message: "first" } });
+  var t = await service.config({ type: "get_transcript", id: "main" });
+  assert.deepEqual(t.messages, [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "second" }
+  ]);
+});
+
+function details(env) {
+  return env.els.conversations.children.filter(function (c) { return c.className === "transcript"; });
+}
+
+test("settings page: View opens a conversation's transcript with role labels", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [
+    { role: "user", content: "hello" },
+    { role: "assistant", content: "hi there" }
+  ] }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[2].fire("click"); // View
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "get_transcript" && m.id === "main"; }), "get_transcript was sent");
+  var detail = details(env)[0];
+  assert.equal(detail.hidden, false, "the transcript is shown");
+  var texts = detail.children.map(function (c) { return c.textContent; });
+  assert.deepEqual(texts, ["You", "hello", "Mistral", "hi there"], "role labels alternate with the messages");
+  assert.equal(detail.children[0].className, "who");
+  assert.equal(detail.children[1].className, "msg");
+  assert.equal(env.els.status.textContent, "Showing \u201cMistral\u201d: 2 messages.");
+});
+
+test("settings page: View toggles closed and switches to another conversation", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [{ role: "user", content: "in main" }] },
+    { id: "c1", title: "Work", createdAt: 3, updatedAt: 4, messages: [{ role: "assistant", content: "in work" }] }
+  ];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[2].fire("click"); // View main
+  await tick();
+  assert.equal(details(env)[0].hidden, false);
+  rows(env)[0].children[2].fire("click"); // View main again: closed
+  await tick();
+  assert.equal(details(env)[0].hidden, true, "a second View click closes it");
+  assert.equal(env.els.status.textContent, "Transcript closed.");
+  rows(env)[1].children[2].fire("click"); // View Work
+  await tick();
+  assert.equal(details(env)[0].hidden, true, "the first stays closed");
+  assert.equal(details(env)[1].hidden, false, "the second one opens");
+  var texts = details(env)[1].children.map(function (c) { return c.textContent; });
+  assert.deepEqual(texts, ["Mistral", "in work"], "the second conversation's messages are shown");
+});
+
+test("settings page: transcript content is rendered as text, never parsed as HTML", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  var hostile = "<img src=x onerror=alert(1)><script>evil()</script>";
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [
+    { role: "user", content: hostile }
+  ] }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[2].fire("click");
+  await tick();
+  var detail = details(env)[0];
+  detail.children.forEach(function (c) {
+    assert.equal(c.id, "<div>", "only div elements are created, never img or script");
+  });
+  var msg = detail.children.filter(function (c) { return c.className === "msg"; })[0];
+  assert.equal(msg.textContent, hostile, "the hostile string appears verbatim as text");
+});
+
+test("settings page: a state-changing action closes the open transcript", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [
+    { role: "user", content: "hello" }
+  ] }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[2].fire("click"); // open
+  await tick();
+  assert.equal(details(env)[0].hidden, false);
+  rows(env)[0].children[3].fire("click"); // rename (runs through run(), which re-renders)
+  await tick();
+  assert.ok(details(env).every(function (d) { return d.hidden === true; }), "the rebuilt list starts closed");
+});
+
+test("settings page: an empty transcript explains itself", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [] }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[2].fire("click");
+  await tick();
+  var detail = details(env)[0];
+  assert.equal(detail.hidden, false);
+  assert.equal(detail.children.length, 1);
+  assert.equal(detail.children[0].textContent, "No messages yet.");
+  assert.equal(env.els.status.textContent, "Showing \u201cMistral\u201d: 0 messages.");
+});
+
+test("settings page: transcript failures surface in the status line and close the view", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2, messages: [] }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  // The conversation vanished between the status render and the View click.
+  env.state.conversations = [];
+  rows(env)[0].children[2].fire("click");
+  await tick();
+  assert.equal(env.els.status.textContent, "That conversation no longer exists. Reopen these settings. (INVALID_ARGS)");
+  assert.ok(details(env).every(function (d) { return d.hidden === true; }), "nothing is left half-open");
 });

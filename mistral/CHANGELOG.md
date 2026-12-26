@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.1
+
+Transcript viewer in settings: the stored conversations are finally readable off the watch.
+
+- New get_transcript settings request: a read-only copy of one conversation's stored history
+  (title, updatedAt, and every message with its role). Purely local: no network call, no
+  storage write, and it refuses ids that no longer exist like every other conversation action.
+- Settings page: a View button per conversation opens its transcript right under the row, with
+  role labels (You / Mistral). View toggles closed; opening another conversation closes the
+  first; any state-changing action rebuilds the list and closes the viewer. An empty
+  conversation says "No messages yet."
+- Message content is rendered as text only, never parsed as HTML: model output is untrusted.
+  Pinned by a test that feeds the viewer a hostile <img onerror> / <script> string.
+- No host-contract change: get_transcript is a config message like status or test, invisible
+  to the watch side. Nothing new leaves the phone.
+- Tests: 81 (was 72), all green.
+
 ## 0.4.0
 
 Phase 3: the model, system prompt and answer length are settings.

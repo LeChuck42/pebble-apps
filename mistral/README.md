@@ -39,19 +39,22 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
   conversation; otherwise the sentence is a plain message, and several matches are refused.
 - Settings: rename conversations (titles are unique), pick the default, delete, create; pick
   the model (validated live against your key), set the system prompt and the answer length.
+- View in settings shows a conversation's transcript: the stored history is the only copy of
+  the conversation (chat.mistral.ai has no public API), so the settings page is the only place
+  it can be re-read off the watch.
 
 ## Status
 
-Phase 3 done: real transport, multiple conversations (chat_id resolution, spoken forms,
-default picker), and settings for the model (validated live), the system prompt and the
-answer length.
+Phase 3 done, plus the settings transcript viewer: real transport, multiple conversations
+(chat_id resolution, spoken forms, default picker), and settings for the model (validated
+live), the system prompt and the answer length.
 
 | Area | Status |
 | --- | --- |
 | Manifest and agent contract | done (host shapes verified live) |
 | Transport (chat/completions, models) | done (verified live) |
 | Conversation store, send/read actions | done (multi-conversation) |
-| Settings page | done (key entry, test button, conversation manager, model picker, system prompt, max_tokens) |
+| Settings page | done (key entry, test button, conversation manager, model picker, system prompt, max_tokens, transcript viewer) |
 | Publish | Phase 5 |
 
 ## Build and test

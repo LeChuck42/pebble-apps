@@ -18,6 +18,9 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
 .convrow input[type="radio"] { width:auto; min-height:0; margin:0; }
 .convrow .convtitle { flex:1; min-height:38px; margin-top:0; }
 .convrow button { min-height:38px; padding:8px 10px; }
+.transcript { margin:2px 0 14px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px; max-height:320px; overflow:auto; font-size:14px; }
+.transcript .who { font-size:12px; color:var(--muted); margin:8px 0 2px; }
+.transcript .msg { margin:0; line-height:1.45; white-space:pre-wrap; word-wrap:break-word; }
 [hidden] { display:none!important; }
 @media(prefers-color-scheme:dark) { :root { --bg:#111113; --ink:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --accent:#f4f4f5; --on-accent:#111113; } }
 </style>
@@ -45,7 +48,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     <button id="apply" class="primary">Save model settings</button>
   </div>
   <div class="card">
-    <div class="hint">Conversations. The marked one answers when you don't name a conversation.</div>
+    <div class="hint">Conversations. The marked one answers when you don't name a conversation. View shows what was said.</div>
     <div id="conversations"></div>
     <button id="newchat" class="quiet">+ New conversation</button>
   </div>
@@ -61,6 +64,10 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
   const $ = (id) => document.getElementById(id);
   let busy = false;
   let lastState = null;
+  // The transcript viewer: one open transcript at a time, keyed by conversation id. Any
+  // state-changing action re-renders the list, which closes the viewer.
+  let openTranscriptId = null;
+  let transcriptEls = {};
   const say = (text) => { $("status").textContent = text; };
   async function send(message) {
     const result = await Pebble.sendMessage("plugin", message);
@@ -109,9 +116,68 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     });
     if (lastState && lastState.model) select.value = lastState.model;
   }
+  function hideTranscript() {
+    Object.keys(transcriptEls).forEach((id) => {
+      const detail = transcriptEls[id];
+      while (detail.firstChild) detail.removeChild(detail.firstChild);
+      detail.hidden = true;
+    });
+    openTranscriptId = null;
+  }
+  function renderTranscript(detail, t) {
+    while (detail.firstChild) detail.removeChild(detail.firstChild);
+    const messages = t.messages || [];
+    if (!messages.length) {
+      const empty = document.createElement("div");
+      empty.className = "msg";
+      empty.textContent = "No messages yet.";
+      detail.appendChild(empty);
+      return;
+    }
+    messages.forEach((m) => {
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = m.role === "user" ? "You" : "Mistral";
+      const msg = document.createElement("div");
+      msg.className = "msg";
+      // Message content is rendered as text only: model output is untrusted and must never
+      // be parsed as HTML.
+      msg.textContent = m.content;
+      detail.appendChild(who);
+      detail.appendChild(msg);
+    });
+  }
+  // View runs outside run(): it is a local read, and run()'s status re-fetch would rebuild
+  // the list and close the viewer the same click opened.
+  async function showTranscript(c) {
+    if (openTranscriptId === c.id) {
+      hideTranscript();
+      say("Transcript closed.");
+      return;
+    }
+    hideTranscript();
+    const detail = transcriptEls[c.id];
+    if (!detail) return;
+    detail.textContent = "Loading\u2026";
+    detail.hidden = false;
+    openTranscriptId = c.id;
+    try {
+      const t = await send({ type: "get_transcript", id: c.id });
+      // Closed, switched or re-rendered while the answer was in flight.
+      if (openTranscriptId !== c.id || !transcriptEls[c.id]) return;
+      renderTranscript(transcriptEls[c.id], t);
+      say("Showing \u201c" + t.title + "\u201d: " + t.messages.length + " message" + (t.messages.length === 1 ? "" : "s") + ".");
+    } catch (e) {
+      if (openTranscriptId === c.id) hideTranscript();
+      say(e.message || "Could not reach the plugin.");
+    }
+  }
   function renderConversations(state) {
     const box = $("conversations");
     while (box.firstChild) box.removeChild(box.firstChild);
+    // A rebuilt list means the state changed: any open transcript is closed, not resurrected.
+    openTranscriptId = null;
+    transcriptEls = {};
     const list = state.conversations || [];
     list.forEach((c) => {
       const row = document.createElement("div");
@@ -129,6 +195,10 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
       input.className = "convtitle";
       input.value = c.title;
       input.setAttribute("aria-label", "Name of " + c.title);
+      const viewBtn = document.createElement("button");
+      viewBtn.textContent = "View";
+      viewBtn.title = "Show this conversation's messages";
+      viewBtn.addEventListener("click", () => showTranscript(c));
       const renameBtn = document.createElement("button");
       renameBtn.textContent = "Rename";
       renameBtn.addEventListener("click", () => run(async () => {
@@ -146,9 +216,17 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
       }));
       row.appendChild(radio);
       row.appendChild(input);
+      row.appendChild(viewBtn);
       row.appendChild(renameBtn);
       row.appendChild(deleteBtn);
       box.appendChild(row);
+      // The transcript panel for this conversation, filled in by View. One per row, so the
+      // viewer opens right under the conversation it belongs to.
+      const detail = document.createElement("div");
+      detail.className = "transcript";
+      detail.hidden = true;
+      box.appendChild(detail);
+      transcriptEls[c.id] = detail;
     });
     if (!list.length) {
       const hint = document.createElement("div");
