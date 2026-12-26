@@ -34,7 +34,9 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
   Mistral keeps the plain "Mistral: ..."; long names are cut at a word boundary.
 - "start a new chat ..." (or chat_id "new") begins a conversation titled by its first message.
 - "tell the <name> chat to ..." routes by title: exact, then a unique partial. Ambiguous or
-  unknown names are refused with a message that says which.
+  unknown names are refused with a message that says which. Without the word "chat",
+  "tell <name>, ..." (or "ask <name>: ...") routes only when <name> matches exactly one
+  conversation; otherwise the sentence is a plain message, and several matches are refused.
 - Settings: rename conversations (titles are unique), pick the default, delete, create.
 
 ## Status

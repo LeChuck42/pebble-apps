@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.3.2
+
+Fixed spoken routing without the word "chat".
+
+- "Tell cat, what did we talk about" (or "ask cat what we talked about", "tell cat to meow",
+  "tell cat: status?") now routes to the conversation named cat. Before, only
+  "tell the <name> chat to ..." was recognized, so a sentence like this went whole to the
+  default conversation, which answered it literally ("I can't message your cat...").
+- The loose form is resolved, not just parsed: it routes only when the spoken name matches
+  exactly one conversation (exact title, then a unique partial). Nothing matches and the whole
+  message stays a plain message for the default conversation ("tell me a joke"); several match
+  and it is refused, naming the problem like every other resolution. grok-bot's trap
+  "ask about the login chat bug" still never routes.
+- The explicit "chat" form is unchanged and still errors on unknown names.
+- Tests: 63 (was 57), all green. New suites: parseTellChatLoose units (comma, colon, "to",
+  first-word split, non-names), resolveSpokenName resolution order and refusals, end-to-end
+  routing with only the prompt stored, plain-message fallthrough, ambiguity refusal, and the
+  login-chat-bug trap.
+
 ## 0.3.1
 
 Replies name the conversation that answered.

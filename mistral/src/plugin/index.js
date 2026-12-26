@@ -243,6 +243,51 @@ function parseTellChat(message) {
   return prompt && NOT_A_NAME.indexOf(name.toLowerCase()) < 0 ? { name: name, prompt: prompt } : null;
 }
 
+// The same request without the "chat" noun: "tell cat, what did we talk about" or
+// "ask cat what we talked about". Parsed alone this is too greedy to trust ("tell me a joke",
+// "ask about the login chat bug" are plain messages), so send() routes on it only when the
+// name matches exactly one conversation; anything else stays a message for the default.
+var TELL_LOOSE = /^\s*(?:please\s+)?(?:tell|ask)\s+(?:the\s+)?(\S[\s\S]*)$/i;
+var LOOSE_SPLIT = /^(.{0,60}?)\s*(?:,|:|\s+to\s+|\s+that\s+|\s+about\s+|\s+for\s+)\s*(\S[\s\S]*)$/i;
+
+function parseTellChatLoose(message) {
+  var head = TELL_LOOSE.exec(message);
+  if (!head) return null;
+  var rest = head[1];
+  var split = LOOSE_SPLIT.exec(rest);
+  var name, prompt;
+  if (split) { name = split[1]; prompt = split[2]; }
+  else {
+    // No separator: "tell cat what we did" splits on the first word.
+    var words = rest.split(/\s+/);
+    if (words.length < 2) return null;
+    name = words[0];
+    prompt = words.slice(1).join(" ");
+  }
+  name = name.trim();
+  prompt = prompt.trim();
+  if (!name || !prompt) return null;
+  if (NOT_A_NAME.indexOf(name.toLowerCase()) >= 0) return null;
+  return { name: name, prompt: prompt };
+}
+
+// Resolves the loose form's name: an exact title wins, then a unique partial. Unlike
+// resolveConversation, no match returns null (the words were probably not a name at all);
+// several matches are still refused rather than guessed at, like every other resolution.
+function resolveSpokenName(conversations, name) {
+  var q = String(name).trim().toLowerCase();
+  if (!q) return null;
+  var exact = conversations.filter(function (c) { return c.title.toLowerCase() === q; });
+  if (exact.length) return exact[0];
+  var partial = conversations.filter(function (c) { return c.title.toLowerCase().indexOf(q) >= 0; });
+  if (partial.length === 1) return partial[0];
+  if (partial.length > 1) {
+    var said = String(name).slice(0, 60).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ");
+    throw new PluginError("INVALID_ARGS", "Several conversations match \u201c" + said + "\u201d. Use the exact title, or say \u201cchat\u201d after the name.");
+  }
+  return null;
+}
+
 // --- transport ---
 
 // Logs carry paths, statuses, byte counts and timings only: never the key, never message text.
@@ -366,6 +411,15 @@ function createService(secureCache, fetch, localStorage) {
         else {
           var spokenNamed = parseTellChat(message);
           if (spokenNamed) { chatId = spokenNamed.name; message = spokenNamed.prompt; }
+          else {
+            var loose = parseTellChatLoose(message);
+            if (loose) {
+              var spokenTarget = resolveSpokenName(conversations, loose.name);
+              if (spokenTarget) { chatId = spokenTarget.id; message = loose.prompt; }
+              // No match: the words were not a name. The whole message goes to the default
+              // conversation, exactly as before this form existed.
+            }
+          }
         }
       }
       var isNew = false, conversation;
@@ -668,6 +722,8 @@ if (typeof module !== "undefined") {
     defaultConversation: defaultConversation,
     parseStartNew: parseStartNew,
     parseTellChat: parseTellChat,
+    parseTellChatLoose: parseTellChatLoose,
+    resolveSpokenName: resolveSpokenName,
     titleFromMessage: titleFromMessage,
     chatLabel: chatLabel,
     PREFIX_NAME_CAP: PREFIX_NAME_CAP,

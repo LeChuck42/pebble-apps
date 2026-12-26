@@ -791,6 +791,95 @@ test("a conversation titled by a long first message is cut at a word boundary in
   assert.equal(receipt.text, "Mistral [What sound does…]: Meow.");
 });
 
+// --- Phase 2: spoken routing without the word "chat" ---
+
+test("parseTellChatLoose: name and prompt with or without punctuation", function () {
+  assert.deepEqual(plugin.parseTellChatLoose("Tell cat, what did we talk about"), { name: "cat", prompt: "what did we talk about" });
+  assert.deepEqual(plugin.parseTellChatLoose("tell cat what we talked about"), { name: "cat", prompt: "what we talked about" });
+  assert.deepEqual(plugin.parseTellChatLoose("ask cat: status?"), { name: "cat", prompt: "status?" });
+  assert.deepEqual(plugin.parseTellChatLoose("tell cat to meow"), { name: "cat", prompt: "meow" });
+  assert.deepEqual(plugin.parseTellChatLoose("tell the cat, meow"), { name: "cat", prompt: "meow" });
+  assert.equal(plugin.parseTellChatLoose("tell cat"), null, "no prompt is not routing");
+  assert.equal(plugin.parseTellChatLoose("tell the new, hi"), null, "creation words are not names");
+  assert.equal(plugin.parseTellChatLoose("hello there"), null);
+});
+
+test("resolveSpokenName: exact title wins, unique partial routes, several refuse, none is null", function () {
+  var conversations = [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "cat", createdAt: 2, updatedAt: 2, history: [] },
+    { id: "c2", title: "cat pictures", createdAt: 3, updatedAt: 3, history: [] }
+  ];
+  assert.equal(plugin.resolveSpokenName(conversations, "cat").id, "c1", "exact beats partial");
+  assert.equal(plugin.resolveSpokenName(conversations, "Mistral").id, "main");
+  assert.equal(plugin.resolveSpokenName(conversations, "pict").id, "c2", "unique partial");
+  assert.equal(plugin.resolveSpokenName(conversations, "dog"), null, "no match is not a name");
+  assert.throws(function () { plugin.resolveSpokenName(conversations, "ca"); }, /Several conversations match/);
+});
+
+test("\"tell <name>, ...\" without the word \"chat\" routes when the name resolves", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "cat", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("We talked about naps."), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "Tell cat, what did we talk about" } });
+  assert.equal(receipt.conversationId, "c1");
+  assert.equal(receipt.text, "Mistral [cat]: We talked about naps.");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  var cat = conversations.filter(function (c) { return c.id === "c1"; })[0];
+  assert.equal(cat.history[0].content, "what did we talk about", "only the prompt reached the conversation");
+});
+
+test("\"tell me a joke\" and other non-names stay plain messages for the default", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "cat", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await service.config({ type: "set_default", id: "main" });
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "tell me a joke" } });
+  assert.equal(receipt.conversationId, "main");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  var main = conversations.filter(function (c) { return c.id === "main"; })[0];
+  assert.equal(main.history[0].content, "tell me a joke", "the whole sentence reached the default conversation");
+});
+
+test("an ambiguous spoken name is refused, not guessed", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "cat", createdAt: 2, updatedAt: 2, history: [] },
+    { id: "c2", title: "cat pictures", createdAt: 3, updatedAt: 3, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await assert.rejects(
+    service.action({ action: "send_to_agent", args: { message: "tell ca, hi" } }),
+    function (e) { return e.code === "INVALID_ARGS" && /Several conversations match/.test(e.message); }
+  );
+});
+
+test("\"ask about the login chat bug\" still never routes", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "cat", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("x"), stubs.localStorage);
+  await service.config({ type: "set_default", id: "main" });
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "ask about the login chat bug" } });
+  assert.equal(receipt.conversationId, "main");
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  var main = conversations.filter(function (c) { return c.id === "main"; })[0];
+  assert.equal(main.history[0].content, "ask about the login chat bug");
+});
+
 // --- Phase 2: settings conversation management ---
 
 test("settings: create, rename, default, delete manage the conversation list", async function () {
