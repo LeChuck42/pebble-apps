@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.2
+
+No more Rename button: editing a conversation's name now renames it directly.
+
+- The Rename button is gone. The conversation row is just the default radio, the name, View
+  and Delete. Editing the name and leaving the field (or pressing Enter) sends the rename;
+  an unchanged name does nothing, silently, so tapping through the list never produces
+  noise or accidental renames.
+- An emptied name is refused and the field reverts to the old one; a refused rename
+  (a duplicate title, a conversation that vanished) surfaces its error on the status line,
+  and the re-rendered list carries the old name.
+- Hint text now says so: "Edit a name to rename it."
+- Tests: 85 (was 81), all green. The fake page bridge's fire() now takes an event argument,
+  so the Enter key path is tested, not just blur.
+
 ## 0.4.1
 
 Transcript viewer in settings: the stored conversations are finally readable off the watch.

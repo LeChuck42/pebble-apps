@@ -48,7 +48,7 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
     <button id="apply" class="primary">Save model settings</button>
   </div>
   <div class="card">
-    <div class="hint">Conversations. The marked one answers when you don't name a conversation. View shows what was said.</div>
+    <div class="hint">Conversations. The marked one answers when you don't name a conversation. Edit a name to rename it; View shows what was said.</div>
     <div id="conversations"></div>
     <button id="newchat" class="quiet">+ New conversation</button>
   </div>
@@ -195,19 +195,29 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
       input.className = "convtitle";
       input.value = c.title;
       input.setAttribute("aria-label", "Name of " + c.title);
+      // No Rename button: the name commits when the field is left (or Enter is pressed).
+      // An unchanged name does nothing, silently; a refused rename reverts on re-render.
+      const commitRename = () => {
+        const title = input.value.trim();
+        if (title === c.title) return;
+        if (!title) {
+          input.value = c.title;
+          say("A conversation needs a name.");
+          return;
+        }
+        run(async () => {
+          await send({ type: "rename", id: c.id, title: title });
+          return "Renamed to \u201c" + title + "\u201d.";
+        });
+      };
+      input.addEventListener("blur", () => commitRename());
+      input.addEventListener("keydown", (e) => {
+        if (e && e.key === "Enter") commitRename();
+      });
       const viewBtn = document.createElement("button");
       viewBtn.textContent = "View";
       viewBtn.title = "Show this conversation's messages";
       viewBtn.addEventListener("click", () => showTranscript(c));
-      const renameBtn = document.createElement("button");
-      renameBtn.textContent = "Rename";
-      renameBtn.addEventListener("click", () => run(async () => {
-        const title = input.value.trim();
-        if (!title) return "A conversation needs a name.";
-        if (title === c.title) return "Name unchanged.";
-        await send({ type: "rename", id: c.id, title: title });
-        return "Renamed to \u201c" + title + "\u201d.";
-      }));
       const deleteBtn = document.createElement("button");
       deleteBtn.textContent = "Delete";
       deleteBtn.addEventListener("click", () => run(async () => {
@@ -217,7 +227,6 @@ button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid va
       row.appendChild(radio);
       row.appendChild(input);
       row.appendChild(viewBtn);
-      row.appendChild(renameBtn);
       row.appendChild(deleteBtn);
       box.appendChild(row);
       // The transcript panel for this conversation, filled in by View. One per row, so the

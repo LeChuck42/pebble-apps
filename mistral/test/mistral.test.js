@@ -487,7 +487,7 @@ function makePageEnv() {
       type: "", name: "", className: "", title: "", listeners: {}, children: [], firstChild: null,
       setAttribute: function () {},
       addEventListener: function (ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
-      fire: function (ev) { (this.listeners[ev] || []).forEach(function (fn) { fn({}); }); },
+      fire: function (ev, arg) { (this.listeners[ev] || []).forEach(function (fn) { fn(arg || {}); }); },
       appendChild: function (c) { this.children.push(c); c.parent = this; this.firstChild = this.children[0] || null; return c; },
       removeChild: function (c) {
         var i = this.children.indexOf(c);
@@ -1142,7 +1142,7 @@ test("settings page: conversations render with the default marked", async functi
   assert.equal(rows(env)[1].children[0].checked, true, "the default's radio is checked");
 });
 
-test("settings page: rename sends the typed title and confirms it", async function () {
+test("settings page: leaving an edited name renames the conversation", async function () {
   var env = makePageEnv();
   env.state.configured = true;
   env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
@@ -1150,10 +1150,72 @@ test("settings page: rename sends the typed title and confirms it", async functi
   await tick();
   var row = rows(env)[0];
   row.children[1].value = "Everyday";
-  row.children[3].fire("click"); // View sits before Rename
+  row.children[1].fire("blur");
   await tick();
   assert.ok(env.sent.some(function (m) { return m.type === "rename" && m.id === "main" && m.title === "Everyday"; }));
   assert.equal(env.els.status.textContent, "Renamed to \u201cEveryday\u201d.");
+});
+
+test("settings page: Enter commits an edited name, like leaving the field", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  var input = rows(env)[0].children[1];
+  input.value = "Everyday";
+  input.fire("keydown", { key: "Enter" });
+  await tick();
+  assert.ok(env.sent.some(function (m) { return m.type === "rename" && m.title === "Everyday"; }));
+  assert.equal(env.els.status.textContent, "Renamed to \u201cEveryday\u201d.");
+});
+
+test("settings page: leaving an unchanged name does nothing, silently", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  rows(env)[0].children[1].fire("blur"); // untouched field
+  await tick();
+  assert.ok(!env.sent.some(function (m) { return m.type === "rename"; }), "no rename was sent");
+  assert.equal(env.els.status.textContent, "", "no status noise for a no-op");
+});
+
+test("settings page: an emptied name is refused and the field reverts", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  var input = rows(env)[0].children[1];
+  input.value = "   ";
+  input.fire("blur");
+  await tick();
+  assert.ok(!env.sent.some(function (m) { return m.type === "rename"; }), "nothing was sent");
+  assert.equal(input.value, "Mistral", "the old name is back in the field");
+  assert.equal(env.els.status.textContent, "A conversation needs a name.");
+});
+
+test("settings page: a refused rename surfaces its error and the field reverts on re-render", async function () {
+  var env = makePageEnv();
+  env.state.configured = true;
+  env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
+  env.fakePebble.sendMessage = function (ns, message) {
+    if (message.type === "status") return Promise.resolve({ configured: true, model: "mistral-5-flash", conversations: env.state.conversations, defaultId: null });
+    if (message.type === "rename") {
+      return Promise.resolve({ error: "\u201cEveryday\u201d is already another conversation\u2019s name. Choose another.", code: "INVALID_ARGS" });
+    }
+    return Promise.reject(new Error("unexpected " + message.type));
+  };
+  loadPage(env.fakeDocument, env.fakePebble);
+  await tick();
+  var input = rows(env)[0].children[1];
+  input.value = "Everyday";
+  input.fire("blur");
+  await tick();
+  assert.equal(env.els.status.textContent, "\u201cEveryday\u201d is already another conversation\u2019s name. Choose another. (INVALID_ARGS)");
+  assert.equal(rows(env)[0].children[1].value, "Mistral", "the rebuilt list carries the old name");
 });
 
 test("settings page: the default radio sends set_default", async function () {
@@ -1174,7 +1236,7 @@ test("settings page: delete and new conversation send their messages", async fun
   env.state.conversations = [{ id: "main", title: "Mistral", createdAt: 1, updatedAt: 2 }];
   loadPage(env.fakeDocument, env.fakePebble);
   await tick();
-  rows(env)[0].children[4].fire("click"); // View and Rename sit before Delete
+  rows(env)[0].children[3].fire("click"); // Delete (View sits between name and Delete)
   await tick();
   assert.ok(env.sent.some(function (m) { return m.type === "delete_conversation" && m.id === "main"; }));
   assert.equal(env.els.status.textContent, "Deleted \u201cMistral\u201d.");
@@ -1322,7 +1384,8 @@ test("settings page: a state-changing action closes the open transcript", async 
   rows(env)[0].children[2].fire("click"); // open
   await tick();
   assert.equal(details(env)[0].hidden, false);
-  rows(env)[0].children[3].fire("click"); // rename (runs through run(), which re-renders)
+  rows(env)[0].children[1].value = "Everyday";
+  rows(env)[0].children[1].fire("blur"); // a rename runs through run(), which re-renders
   await tick();
   assert.ok(details(env).every(function (d) { return d.hidden === true; }), "the rebuilt list starts closed");
 });

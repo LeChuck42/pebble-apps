@@ -37,7 +37,8 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
   unknown names are refused with a message that says which. Without the word "chat",
   "tell <name>, ..." (or "ask <name>: ...") routes only when <name> matches exactly one
   conversation; otherwise the sentence is a plain message, and several matches are refused.
-- Settings: rename conversations (titles are unique), pick the default, delete, create; pick
+- Settings: rename conversations by editing their name (titles are unique), pick the
+  default, delete, create; pick
   the model (validated live against your key), set the system prompt and the answer length.
 - View in settings shows a conversation's transcript: the stored history is the only copy of
   the conversation (chat.mistral.ai has no public API), so the settings page is the only place
