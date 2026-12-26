@@ -1,0 +1,125 @@
+{
+  "name": "mistral",
+  "author": "LeChuck42",
+  "version": "0.4.2",
+  "private": true,
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "pebble": {
+    "displayName": "Mistral",
+    "uuid": "6b7a3d54-8e91-4c2f-b1a4-93d5c0a7e2f6",
+    "sdkVersion": "3",
+    "usesPermissions": [
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.mistral.ai"
+          ]
+        },
+        "reason": "To send your messages to Mistral and read its answers",
+        "required": true
+      }
+    ],
+    "plugin": {
+      "description": "Send messages to Mistral and read its answers, in one conversation or many: name one by its title, say \"new\" to start another, pick the default in settings. Add your Mistral API key in settings.",
+      "script": "src/plugin/index.js",
+      "sources": [
+        {
+          "category": "agent",
+          "items": [
+            "chats"
+          ],
+          "properties": {
+            "name": [
+              "shortText"
+            ]
+          },
+          "supportsMultiple": true,
+          "callerPermissions": [],
+          "suggestedRefreshIntervalSec": 900
+        },
+        {
+          "category": "agent",
+          "items": [
+            "configured"
+          ],
+          "properties": {
+            "name": [
+              "shortText"
+            ],
+            "configured": [
+              "boolean",
+              "shortText"
+            ]
+          },
+          "supportsMultiple": false,
+          "callerPermissions": [],
+          "suggestedRefreshIntervalSec": 60
+        }
+      ],
+      "actions": [
+        {
+          "name": "send_to_agent",
+          "description": "Send the user's message to Mistral. Use when the user says \"tell Mistral ...\" or asks Mistral a question. chat_id is an instanceId from agent/chats, a conversation title, or a unique part of a title; \"new\" (or a message starting \"start a new chat ...\") begins a new conversation; omit it to use the default conversation chosen in settings. Returns Mistral's reply in the receipt's text when it completes within the action limit; use read_mistral later to hear stored replies again. Do not automatically retry an uncertain delivery. When the user names a conversation (\"tell the work chat to ...\"), put that name in chat_id and only the request in message.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "message": {
+                "type": "string",
+                "description": "The message to send to Mistral.",
+                "minLength": 1,
+                "maxLength": 16000
+              },
+              "chat_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The conversation's instanceId from agent/chats, its title, or a unique part of its title; \"new\" starts a new conversation. Omit to use the default conversation."
+              }
+            },
+            "required": [
+              "message"
+            ],
+            "additionalProperties": false
+          },
+          "targets": [
+            "agent/chats"
+          ],
+          "destructive": false,
+          "requiresConfirmation": false,
+          "callerPermissions": []
+        },
+        {
+          "name": "read_mistral",
+          "description": "Read the latest replies from Mistral, oldest first. chat_id is an instanceId from agent/chats, a conversation title, or a unique part of a title; omit it to use the default conversation chosen in settings.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "description": "How many recent replies to return (1-20, default 3).",
+                "minimum": 1,
+                "maximum": 20
+              },
+              "chat_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The conversation's instanceId from agent/chats, its title, or a unique part of its title. Omit to use the default conversation."
+              }
+            },
+            "additionalProperties": false
+          },
+          "destructive": false,
+          "requiresConfirmation": false
+        }
+      ]
+    },
+    "configPage": "src/config.html",
+    "projectType": "plugin"
+  }
+}

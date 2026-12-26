@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mistral settings</title>
+<style>
+:root { color-scheme:light dark; font:16px system-ui,sans-serif; --bg:#fff; --ink:#18181b; --muted:#63636b; --line:#dcdce0; --accent:#18181b; --on-accent:#fff; }
+* { box-sizing:border-box; } body { max-width:520px; margin:auto; padding:20px 16px; background:var(--bg); color:var(--ink); }
+h1 { font-size:24px; margin:0 0 6px; } p { margin:6px 0 16px; line-height:1.45; }
+.hint { color:var(--muted); font-size:13px; line-height:1.45; }
+button,input,select,textarea { font:inherit; } input,select,textarea { width:100%; min-height:44px; margin-top:8px; padding:8px 10px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); }
+button { cursor:pointer; min-height:44px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg); color:var(--ink); } button:disabled { opacity:.5; cursor:default; }
+.primary { width:100%; background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:650; margin-top:12px; }
+.quiet { border:0; color:var(--accent); background:transparent; padding:6px 0; min-height:0; }
+#status { font-size:14px; color:var(--muted); margin:12px 0; word-wrap:break-word; }
+.card { padding:14px; border:1px solid var(--line); border-radius:16px; margin:16px 0; }
+.convrow { display:flex; gap:8px; align-items:center; margin:8px 0; }
+.convrow input[type="radio"] { width:auto; min-height:0; margin:0; }
+.convrow .convtitle { flex:1; min-height:38px; margin-top:0; }
+.convrow button { min-height:38px; padding:8px 10px; }
+.transcript { margin:2px 0 14px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px; max-height:320px; overflow:auto; font-size:14px; }
+.transcript .who { font-size:12px; color:var(--muted); margin:8px 0 2px; }
+.transcript .msg { margin:0; line-height:1.45; white-space:pre-wrap; word-wrap:break-word; }
+[hidden] { display:none!important; }
+@media(prefers-color-scheme:dark) { :root { --bg:#111113; --ink:#f4f4f5; --muted:#a1a1aa; --line:#3a3a40; --accent:#f4f4f5; --on-accent:#111113; } }
+</style>
+</head>
+<body>
+<h1>Mistral</h1>
+<p class="hint">Ask Mistral questions from your watch, with agent apps like agent_chat or Index.</p>
+
+<section id="signedOut">
+  <div class="card">
+    <div class="hint">Paste a Mistral API key. Create one at console.mistral.ai; usage is billed to your Mistral account. The key is stored only on this phone.</div>
+    <input id="key" type="password" autocomplete="off" placeholder="Mistral API key" aria-label="Mistral API key">
+    <button id="save" class="primary">Save key</button>
+  </div>
+</section>
+
+<section id="signedIn" hidden>
+  <div class="card">
+    <div class="hint">Model. Checked live against your key; the chosen model answers everywhere.</div>
+    <select id="model" aria-label="Model"></select>
+    <div class="hint" style="margin-top:12px">System prompt. How Mistral should answer. Empty restores the built-in short-answer prompt.</div>
+    <textarea id="prompt" rows="3" placeholder="e.g. Answer as a pirate"></textarea>
+    <div class="hint" style="margin-top:12px">Answer length in tokens (50&ndash;1000). Longer answers cost more and take longer.</div>
+    <input id="tokens" type="number" min="50" max="1000" step="10" inputmode="numeric" aria-label="Answer length in tokens">
+    <button id="apply" class="primary">Save model settings</button>
+  </div>
+  <div class="card">
+    <div class="hint">Conversations. The marked one answers when you don't name a conversation. Edit a name to rename it; View shows what was said.</div>
+    <div id="conversations"></div>
+    <button id="newchat" class="quiet">+ New conversation</button>
+  </div>
+  <div class="card">
+    <button id="test" class="quiet">Send test message (checks the whole round trip)</button>
+    <button id="signout" class="quiet">Sign out (removes the key and conversations)</button>
+  </div>
+</section>
+
+<p id="status" role="status" aria-live="polite"></p>
+<p style="margin-top:24px;font-size:13px;opacity:.7"><em><a href="https://github.com/LeChuck42/pebble-apps/tree/mistral-plugin/mistral" target="_blank" rel="noopener">Source code</a>.</em></p>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let busy = false;
+  let lastState = null;
+  // The transcript viewer: one open transcript at a time, keyed by conversation id. Any
+  // state-changing action re-renders the list, which closes the viewer.
+  let openTranscriptId = null;
+  let transcriptEls = {};
+  const say = (text) => { $("status").textContent = text; };
+  async function send(message) {
+    const result = await Pebble.sendMessage("plugin", message);
+    if (result.error) throw new Error(result.error + (result.code ? " (" + result.code + ")" : ""));
+    return result;
+  }
+  // Every action reports its outcome: a handler returns a success message, and every
+  // failure path writes to the status line. Silence is a bug.
+  async function run(fn) {
+    if (busy) return;
+    busy = true;
+    document.querySelectorAll("button,input").forEach((el) => { el.disabled = true; });
+    try {
+      say((await fn()) || "");
+    } catch (e) {
+      say(e.message || "Could not reach the plugin.");
+    } finally {
+      busy = false;
+      document.querySelectorAll("button,input").forEach((el) => { el.disabled = false; });
+      try {
+        render(await send({ type: "status" }));
+      } catch (e) {
+        say("Could not reach the plugin. Close and reopen these settings.");
+      }
+    }
+  }
+  function render(state) {
+    lastState = state;
+    $("signedOut").hidden = !!state.configured;
+    $("signedIn").hidden = !state.configured;
+    if (state.configured) {
+      $("model").value = state.model || "";
+      $("prompt").value = state.systemPrompt || "";
+      $("tokens").value = state.maxTokens === undefined || state.maxTokens === null ? "" : String(state.maxTokens);
+      renderConversations(state);
+    }
+  }
+  function renderModels(list) {
+    const select = $("model");
+    while (select.firstChild) select.removeChild(select.firstChild);
+    (list || []).forEach((id) => {
+      const option = document.createElement("option");
+      option.value = id;
+      option.textContent = id;
+      select.appendChild(option);
+    });
+    if (lastState && lastState.model) select.value = lastState.model;
+  }
+  function hideTranscript() {
+    Object.keys(transcriptEls).forEach((id) => {
+      const detail = transcriptEls[id];
+      while (detail.firstChild) detail.removeChild(detail.firstChild);
+      detail.hidden = true;
+    });
+    openTranscriptId = null;
+  }
+  function renderTranscript(detail, t) {
+    while (detail.firstChild) detail.removeChild(detail.firstChild);
+    const messages = t.messages || [];
+    if (!messages.length) {
+      const empty = document.createElement("div");
+      empty.className = "msg";
+      empty.textContent = "No messages yet.";
+      detail.appendChild(empty);
+      return;
+    }
+    messages.forEach((m) => {
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = m.role === "user" ? "You" : "Mistral";
+      const msg = document.createElement("div");
+      msg.className = "msg";
+      // Message content is rendered as text only: model output is untrusted and must never
+      // be parsed as HTML.
+      msg.textContent = m.content;
+      detail.appendChild(who);
+      detail.appendChild(msg);
+    });
+  }
+  // View runs outside run(): it is a local read, and run()'s status re-fetch would rebuild
+  // the list and close the viewer the same click opened.
+  async function showTranscript(c) {
+    if (openTranscriptId === c.id) {
+      hideTranscript();
+      say("Transcript closed.");
+      return;
+    }
+    hideTranscript();
+    const detail = transcriptEls[c.id];
+    if (!detail) return;
+    detail.textContent = "Loading\u2026";
+    detail.hidden = false;
+    openTranscriptId = c.id;
+    try {
+      const t = await send({ type: "get_transcript", id: c.id });
+      // Closed, switched or re-rendered while the answer was in flight.
+      if (openTranscriptId !== c.id || !transcriptEls[c.id]) return;
+      renderTranscript(transcriptEls[c.id], t);
+      say("Showing \u201c" + t.title + "\u201d: " + t.messages.length + " message" + (t.messages.length === 1 ? "" : "s") + ".");
+    } catch (e) {
+      if (openTranscriptId === c.id) hideTranscript();
+      say(e.message || "Could not reach the plugin.");
+    }
+  }
+  function renderConversations(state) {
+    const box = $("conversations");
+    while (box.firstChild) box.removeChild(box.firstChild);
+    // A rebuilt list means the state changed: any open transcript is closed, not resurrected.
+    openTranscriptId = null;
+    transcriptEls = {};
+    const list = state.conversations || [];
+    list.forEach((c) => {
+      const row = document.createElement("div");
+      row.className = "convrow";
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "default";
+      radio.checked = c.id === state.defaultId;
+      radio.title = "Default conversation";
+      radio.addEventListener("change", () => run(async () => {
+        await send({ type: "set_default", id: c.id });
+        return "Default conversation: " + c.title;
+      }));
+      const input = document.createElement("input");
+      input.className = "convtitle";
+      input.value = c.title;
+      input.setAttribute("aria-label", "Name of " + c.title);
+      // No Rename button: the name commits when the field is left (or Enter is pressed).
+      // An unchanged name does nothing, silently; a refused rename reverts on re-render.
+      const commitRename = () => {
+        const title = input.value.trim();
+        if (title === c.title) return;
+        if (!title) {
+          input.value = c.title;
+          say("A conversation needs a name.");
+          return;
+        }
+        run(async () => {
+          await send({ type: "rename", id: c.id, title: title });
+          return "Renamed to \u201c" + title + "\u201d.";
+        });
+      };
+      input.addEventListener("blur", () => commitRename());
+      input.addEventListener("keydown", (e) => {
+        if (e && e.key === "Enter") commitRename();
+      });
+      const viewBtn = document.createElement("button");
+      viewBtn.textContent = "View";
+      viewBtn.title = "Show this conversation's messages";
+      viewBtn.addEventListener("click", () => showTranscript(c));
+      const deleteBtn = document.createElement("button");
+      deleteBtn.textContent = "Delete";
+      deleteBtn.addEventListener("click", () => run(async () => {
+        await send({ type: "delete_conversation", id: c.id });
+        return "Deleted \u201c" + c.title + "\u201d.";
+      }));
+      row.appendChild(radio);
+      row.appendChild(input);
+      row.appendChild(viewBtn);
+      row.appendChild(deleteBtn);
+      box.appendChild(row);
+      // The transcript panel for this conversation, filled in by View. One per row, so the
+      // viewer opens right under the conversation it belongs to.
+      const detail = document.createElement("div");
+      detail.className = "transcript";
+      detail.hidden = true;
+      box.appendChild(detail);
+      transcriptEls[c.id] = detail;
+    });
+    if (!list.length) {
+      const hint = document.createElement("div");
+      hint.className = "hint";
+      hint.textContent = "No conversations yet. Ask Mistral something on your watch, or create one below.";
+      box.appendChild(hint);
+    }
+  }
+  $("save").addEventListener("click", () => run(async () => {
+    say("Checking the key with Mistral…");
+    await send({ type: "save_key", key: $("key").value });
+    $("key").value = "";
+    return "API key saved.";
+  }));
+  $("newchat").addEventListener("click", () => run(async () => {
+    await send({ type: "create_conversation" });
+    return "New conversation created.";
+  }));
+  $("apply").addEventListener("click", () => run(async () => {
+    await send({ type: "set_system_prompt", systemPrompt: $("prompt").value });
+    await send({ type: "set_max_tokens", maxTokens: parseInt($("tokens").value, 10) });
+    const model = $("model").value;
+    // The model is validated live against /v1/models; skip that round trip when unchanged.
+    if (model && (!lastState || model !== lastState.model)) {
+      await send({ type: "set_model", model: model });
+      return "Model settings saved. Model: " + model + ".";
+    }
+    return "Model settings saved.";
+  }));
+  $("test").addEventListener("click", () => run(async () => {
+    say("Sending a test message to Mistral…");
+    const result = await send({ type: "test" });
+    return "Test ok, Mistral answered: " + result.reply + " (" + result.ms + " ms)";
+  }));
+  $("signout").addEventListener("click", () => run(async () => {
+    await send({ type: "sign_out" });
+    return "Signed out. Key and conversations removed.";
+  }));
+  // No top-level await: this is a classic script, not a module, so a top-level await would be a
+  // SyntaxError that kills the whole block (and every listener with it).
+  (async function () {
+    try {
+      render(await send({ type: "status" }));
+    } catch (e) {
+      say("Could not reach the plugin. Close and reopen these settings.");
+      return;
+    }
+    // The picker's options come from the plugin, which reads /v1/models with the stored key.
+    if (!lastState || !lastState.configured) return;
+    try {
+      renderModels((await send({ type: "models" })).models);
+    } catch (e) {
+      /* the select keeps the current model; saving still works */
+    }
+  })();
+</script>
+</body>
+</html>
