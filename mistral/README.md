@@ -30,6 +30,8 @@ Pinned by tests, taken from the plugin guide and grok-bot/claude:
 
 - No conversation named: the default conversation (picked in settings) answers, else the most
   recently used one.
+- Replies name the conversation that answered: "Mistral [pebble]: ...". The conversation titled
+  Mistral keeps the plain "Mistral: ..."; long names are cut at a word boundary.
 - "start a new chat ..." (or chat_id "new") begins a conversation titled by its first message.
 - "tell the <name> chat to ..." routes by title: exact, then a unique partial. Ambiguous or
   unknown names are refused with a message that says which.

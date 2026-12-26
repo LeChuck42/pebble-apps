@@ -750,6 +750,47 @@ test("the very first conversation is still \"main\" titled Mistral", async funct
   assert.equal(read.text, "Mistral: ok");
 });
 
+// --- Phase 2: replies name the conversation that answered ---
+
+test("chatLabel: the built-in title stays plain, others are bracketed and cut at a word", function () {
+  assert.equal(plugin.chatLabel("Mistral"), "Mistral", "never \"Mistral [Mistral]\"");
+  assert.equal(plugin.chatLabel("pebble"), "Mistral [pebble]");
+  assert.equal(plugin.chatLabel("What sound does a cat make"), "Mistral [What sound does…]");
+  // A name with no space to cut at is capped hard, never mid-prefix.
+  assert.equal(plugin.chatLabel("abcdefghijklmnopqrstuvwxyz"), "Mistral [abcdefghijklmnop…]");
+  // A name exactly at the cap is untouched.
+  assert.equal(plugin.chatLabel("0123456789abcdef"), "Mistral [0123456789abcdef]");
+});
+
+test("a send receipt names the conversation, and so does read_mistral", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  seedConversations(stubs, [
+    { id: "main", title: "Mistral", createdAt: 1, updatedAt: 1, history: [] },
+    { id: "c1", title: "pebble", createdAt: 2, updatedAt: 2, history: [] }
+  ]);
+  var service = plugin.createService(stubs.secureCache, okChat("About 6 grams."), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "protein?", chat_id: "pebble" } });
+  assert.equal(receipt.text, "Mistral [pebble]: About 6 grams.");
+  var semantic = JSON.parse(receipt.semanticResult);
+  assert.equal(semantic.recipientName, "pebble", "semanticResult keeps the full title");
+  var read = await service.action({ action: "read_mistral", args: { chat_id: "c1" } });
+  assert.equal(read.text, "Mistral [pebble]: About 6 grams.");
+  // The built-in conversation keeps Phase 1's plain prefix.
+  var plain = await service.action({ action: "send_to_agent", args: { message: "hi", chat_id: "main" } });
+  assert.equal(plain.text, "Mistral: About 6 grams.");
+});
+
+test("a conversation titled by a long first message is cut at a word boundary in the receipt", async function () {
+  var stubs = makeStubs();
+  await stubs.secureCache.setItem("mistral.connection.v1", "k");
+  var service = plugin.createService(stubs.secureCache, okChat("Meow."), stubs.localStorage);
+  var receipt = await service.action({ action: "send_to_agent", args: { message: "What sound does a cat make when it is hungry?", chat_id: "new" } });
+  var conversations = plugin.loadConversations(stubs.localStorage);
+  assert.equal(conversations[0].title, "What sound does a cat make when it is");
+  assert.equal(receipt.text, "Mistral [What sound does…]: Meow.");
+});
+
 // --- Phase 2: settings conversation management ---
 
 test("settings: create, rename, default, delete manage the conversation list", async function () {

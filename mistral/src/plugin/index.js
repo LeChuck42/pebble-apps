@@ -31,6 +31,9 @@ var NEW_PREFIX = "c";
 var HISTORY_CAP = 20;
 var MAX_MESSAGE = 16000;
 var MAX_TITLE = 60;
+// A conversation's name in a receipt is cut at a word boundary past this, so the prefix stays
+// shorter than the reply on the watch's small screen.
+var PREFIX_NAME_CAP = 16;
 var DEFAULT_MODEL = "mistral-5-flash";
 var DEFAULT_MAX_TOKENS = 500;
 var DEFAULT_SYSTEM_PROMPT = "You are a voice assistant on a smartwatch. Answer in at most 3 short sentences, plain text only, no markdown, no lists, no emoji.";
@@ -151,6 +154,20 @@ function titleFromMessage(message) {
   var t = String(message).replace(/\s+/g, " ").trim();
   if (t.length > 40) t = t.slice(0, 40).replace(/\s+\S*$/, "");
   return t || "New chat";
+}
+
+// The label shown before a reply, so the watch names the conversation that answered. The
+// built-in title stays plain "Mistral" (Phase 1's verified look, and never "Mistral [Mistral]");
+// any other name is bracketed and cut at a word boundary to PREFIX_NAME_CAP.
+function chatLabel(title) {
+  if (title === DEFAULT_CONVERSATION_TITLE) return DEFAULT_CONVERSATION_TITLE;
+  var name = String(title);
+  if (name.length > PREFIX_NAME_CAP) {
+    name = name.slice(0, PREFIX_NAME_CAP + 1).replace(/\s+\S*$/, "");
+    if (name.length > PREFIX_NAME_CAP) name = name.slice(0, PREFIX_NAME_CAP);
+    name = name.trim() + "…";
+  }
+  return DEFAULT_CONVERSATION_TITLE + " [" + name + "]";
 }
 
 function appendMessage(conversation, role, content) {
@@ -379,7 +396,7 @@ function createService(secureCache, fetch, localStorage) {
         // The receipt the host contract expects: "text" is what the watch shows or speaks,
         // "semanticResult" the structured MESSAGE_SENT record grok-bot and claude also emit.
         var receipt = {
-          text: "Mistral: " + reply,
+          text: chatLabel(conversation.title) + ": " + reply,
           semanticResult: JSON.stringify({
             type: "MESSAGE_SENT",
             recipientName: conversation.title,
@@ -432,7 +449,7 @@ function createService(secureCache, fetch, localStorage) {
       var tail = replies.slice(-limit);
       console.log("Mistral read: " + tail.length + " repl" + (tail.length === 1 ? "y" : "ies") + " of " + replies.length);
       return {
-        text: tail.length ? conversation.title + ": " + tail.join("\n\n") : "Mistral has no replies yet.",
+        text: tail.length ? chatLabel(conversation.title) + ": " + tail.join("\n\n") : "Mistral has no replies yet.",
         conversationId: conversation ? conversation.id : null,
         replies: tail
       };
@@ -652,6 +669,8 @@ if (typeof module !== "undefined") {
     parseStartNew: parseStartNew,
     parseTellChat: parseTellChat,
     titleFromMessage: titleFromMessage,
+    chatLabel: chatLabel,
+    PREFIX_NAME_CAP: PREFIX_NAME_CAP,
     DEFAULT_MODEL: DEFAULT_MODEL,
     NEW_ID: NEW_ID
   };

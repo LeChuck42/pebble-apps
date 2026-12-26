@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.1
+
+Replies name the conversation that answered.
+
+- send_to_agent receipts and read_mistral text are prefixed with the conversation's name:
+  "Mistral [pebble]: ..." The conversation titled Mistral keeps the plain "Mistral: ..." of
+  earlier versions, so single-conversation users see no change. semanticResult keeps the full
+  title.
+- Long names are cut at a word boundary past 16 chars ("Mistral [What sound does…]: ..."),
+  so the prefix stays shorter than the reply on the watch's screen.
+- Tests: 57 (was 54), all green. New suites: chatLabel unit cases (built-in title, bracketing,
+  word-boundary cut, no-space and at-cap names), receipt and read prefixes end-to-end, and the
+  long-first-message title flow.
+
 ## 0.3.0
 
 Phase 2: multiple conversations.
